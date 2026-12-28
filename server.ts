@@ -9,6 +9,14 @@ import {
   generateClientServiceWorker,
   generateClientIndexHtml
 } from './src/clientTemplates';
+import {
+  PACKAGES,
+  PackageDef,
+  getPackageById,
+  buildPackageFields,
+  getPackageStatus,
+  isClientExpired
+} from './src/packages';
 
 dotenv.config();
 
@@ -549,8 +557,10 @@ function createNewClient(
   appName: string,
   shortName: string,
   logoUrl: string,
-  layoutStyle: 'social_first' | 'services_first' = 'social_first'
+  layoutStyle: 'social_first' | 'services_first' = 'social_first',
+  packageId?: string
 ): ClientRecord {
+  const pkg = getPackageById(packageId);
   const id = 'c_' + Date.now();
   const name = appName.replace(/[-|•].*$/, '').trim() || 'My Bio';
   const newClient: ClientRecord = {
@@ -560,6 +570,7 @@ function createNewClient(
     shortName: (shortName.trim() || 'BIO DATA').toUpperCase(),
     logoUrl: logoUrl.trim() || 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTfH9zfFpRCmlHhd3O2zdevPVkl63_176D67FiAnTlgTQ&s=10',
     layoutStyle,
+    ...(pkg ? buildPackageFields(pkg) : {}),
     createdAt: new Date().toISOString(),
     profile: {
       name: name,
@@ -586,6 +597,98 @@ function createNewClient(
     }
   };
   return newClient;
+}
+
+// ==========================================
+// PACKAGE / EXPIRY HELPERS (definitions in src/packages.ts)
+// ==========================================
+
+function formatPackageDate(iso?: string | null): string {
+  if (!iso) return 'লাইফটাইম';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'লাইফটাইম';
+  return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function formatPackagePrice(pkg: PackageDef): string {
+  return pkg.strikePrice
+    ? `<s>${pkg.strikePrice}৳</s> <b>${pkg.price}৳</b>`
+    : `<b>${pkg.price}৳</b>`;
+}
+
+/** One-line package status for client panel / admin detail. */
+function getClientPackageLine(client: ClientRecord): string {
+  const status = getPackageStatus(client);
+  const name = client.packageName || getPackageById(client.packageId)?.name || '';
+  switch (status.kind) {
+    case 'legacy':
+      return `• 📦 প্যাকেজ: <b>Legacy (লাইফটাইম)</b>`;
+    case 'lifetime':
+      return `• 📦 প্যাকেজ: <b>${escapeHtml(name || 'Premium')}</b> (♾️ লাইফটাইম)`;
+    case 'expired':
+      return `• 📦 প্যাকেজ: <b>${escapeHtml(name)}</b> — ⛔ <b>মেয়াদ শেষ</b> (${formatPackageDate(status.expiresAt)})`;
+    case 'expiring_soon':
+      return `• 📦 প্যাকেজ: <b>${escapeHtml(name)}</b> — ⚠️ মেয়াদ বাকি মাত্র <b>${status.daysRemaining} দিন</b> (${formatPackageDate(status.expiresAt)} পর্যন্ত)\n⚠️ <b>সতর্কতা:</b> মেয়াদ শেষ হওয়ার আগেই রিনিউ করুন, নাহলে সাইট ও কন্ট্রোল প্যানেল বন্ধ হয়ে যাবে!`;
+    default:
+      return `• 📦 প্যাকেজ: <b>${escapeHtml(name)}</b> — মেয়াদ বাকি <b>${status.daysRemaining} দিন</b> (${formatPackageDate(status.expiresAt)} পর্যন্ত)`;
+  }
+}
+
+/** Short package label for admin client list buttons. */
+function getClientPackageShortLabel(client: ClientRecord): string {
+  const status = getPackageStatus(client);
+  const name = client.packageName || getPackageById(client.packageId)?.name || 'Legacy';
+  if (status.kind === 'expired') return `${name} ⛔ মেয়াদ শেষ`;
+  if (status.kind === 'legacy' || status.kind === 'lifetime') return `${name} ♾️`;
+  return `${name} (${status.daysRemaining} দিন বাকি)`;
+}
+
+function getBuyContactKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: '💬 টেলিগ্রামে অ্যাডমিনকে মেসেজ দিন', url: 'https://t.me/djhakar007ff' }],
+      [{ text: '📱 WhatsApp এ যোগাযোগ করুন', url: 'https://wa.me/8801778526313' }],
+      [{ text: '🌐 ডেমো সাইট দেখুন', url: 'https://shuvopkofficial.github.io/biodata.com/' }]
+    ]
+  };
+}
+
+function getPackagesListText(): string {
+  let text = `📦 <b>আমাদের প্যাকেজসমূহ</b>\n\n`
+    + `সব প্যাকেজে <b>একই সব ফিচার</b> — নিজের নাম ও লোগো দিয়ে প্রফেশনাল বায়ো ডাটা ওয়েবসাইট, টেলিগ্রাম বট দিয়ে লাইভ কন্ট্রোল, PWA অ্যাপ ফাইলসহ সবকিছু। শুধু মেয়াদ আলাদা:\n\n`;
+  for (const pkg of PACKAGES) {
+    text += `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}${pkg.strikePrice ? ' 🎉 অফার!' : ''}\n`;
+  }
+  text += `\n🛒 <b>কিনতে চাইলে</b> নিচের বাটনে অ্যাডমিনের সাথে যোগাযোগ করুন। পেমেন্টের পর আপনার টেলিগ্রাম Chat ID দিয়ে অ্যাক্সেস চালু করে দেওয়া হবে।`;
+  return text;
+}
+
+async function sendPackagesList(chatId: string) {
+  const text = getPackagesListText();
+  await sendTelegramMessage(chatId, text, { reply_markup: getBuyContactKeyboard() });
+  return text;
+}
+
+/** Inline buttons to pick one of the 5 packages; callbackPrefix ends with the package id. */
+function getPackageSelectionKeyboard(callbackPrefix: string) {
+  return {
+    inline_keyboard: PACKAGES.map(pkg => [{
+      text: `📦 ${pkg.name} — ${pkg.durationLabel} — ${pkg.price}৳${pkg.strikePrice ? ` (অফার, আগে ${pkg.strikePrice}৳)` : ''}`,
+      callback_data: `${callbackPrefix}${pkg.id}`
+    }])
+  };
+}
+
+/** Renewal message shown to expired clients; controls stay blocked. */
+async function sendClientExpiredMessage(chatId: string, client: ClientRecord) {
+  userStates[chatId] = { step: 'idle' };
+  const status = getPackageStatus(client);
+  const msg = `⏰ <b>আসসালামু আলাইকুম ${escapeHtml(client.profile.name)}!</b>\n\n`
+    + `আপনার <b>${escapeHtml(client.packageName || '')}</b> প্যাকেজের মেয়াদ শেষ হয়ে গেছে (${formatPackageDate(status.expiresAt)})। ⛔\n\n`
+    + `মেয়াদ শেষ থাকায় ওয়েবসাইটে রিনিউ নোটিশ দেখাচ্ছে এবং কন্ট্রোল প্যানেল সাময়িকভাবে বন্ধ আছে।\n\n`
+    + `🔄 <b>রিনিউ করতে</b> নিচের বাটনে অ্যাডমিনের সাথে যোগাযোগ করুন। রিনিউ হলেই সব আবার আগের মতো চালু হয়ে যাবে, আপনার ডেটা সব ঠিক থাকবে।`;
+  await sendTelegramMessage(chatId, msg, { reply_markup: getBuyContactKeyboard() });
+  return msg;
 }
 
 // Execute pull on startup immediately
@@ -987,6 +1090,7 @@ interface TelegramUserState {
     | 'admin_wizard_shortname'
     | 'admin_wizard_logo'
     | 'admin_wizard_layout'
+    | 'admin_wizard_package'
     | 'admin_broadcast_msg'
     // Client self-management flows
     | 'client_prof_name'
@@ -1480,7 +1584,7 @@ function getAdminClientsListKeyboard() {
   clients.forEach(c => {
     rows.push([
       {
-        text: `👤 ${c.appName} (${c.id})`,
+        text: `👤 ${c.appName} • 📦 ${getClientPackageShortLabel(c)}`,
         callback_data: `admin_view_client:${c.id}`
       }
     ]);
@@ -1501,6 +1605,9 @@ function getAdminSingleClientKeyboard(clientId: string) {
     inline_keyboard: [
       [
         { text: '📁 ৩টি ফাইল পুনরায় পাঠান', callback_data: `admin_dl_client:${clientId}` }
+      ],
+      [
+        { text: '🔄 প্যাকেজ রিনিউ / আপগ্রেড', callback_data: `admin_renew_client:${clientId}` }
       ],
       [
         { text: '🗑️ এই ক্লায়েন্ট ডিলিট করুন', callback_data: `admin_del_client:${clientId}` }
@@ -1907,6 +2014,9 @@ function getClientProfileText(client: ClientRecord): string {
 }
 
 async function sendClientMainMenu(chatId: string, client: ClientRecord) {
+  if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID && isClientExpired(client)) {
+    return await sendClientExpiredMessage(chatId, client);
+  }
   userStates[chatId] = { step: 'idle' };
   const isServicesFirst = client.layoutStyle === 'services_first';
   const layoutDesc = isServicesFirst ? '🛠️ সার্ভিস ও টুলস আগে' : '🌐 সোশ্যাল মিডিয়া আগে (অ্যাডমিন স্টাইল)';
@@ -1921,7 +2031,8 @@ async function sendClientMainMenu(chatId: string, client: ClientRecord) {
     + `• 🏷️ ব্যাজ: <b>${client.badges.length}</b> টি\n`
     + `• 🎨 বর্তমান লেআউট: <b>${layoutDesc}</b>\n`
     + `• 📱 WhatsApp: <code>${escapeHtml(client.contact.whatsappNumber)}</code>\n`
-    + `• ✉️ Email: <code>${escapeHtml(client.contact.email)}</code>\n\n`
+    + `• ✉️ Email: <code>${escapeHtml(client.contact.email)}</code>\n`
+    + `${getClientPackageLine(client)}\n\n`
     + `👇 <b>কী পরিবর্তন করতে চান নির্বাচন করুন:</b>`;
 
   await sendTelegramMessage(chatId, msg, { reply_markup: getClientMainMenuKeyboard(client) });
@@ -2055,6 +2166,7 @@ async function sendClientFullSummary(chatId: string, client: ClientRecord) {
   text += `• Email: <code>${escapeHtml(client.contact.email)}</code>\n`;
 
   text += `\n🛠️ <b>মোট সাভিস:</b> ${client.services.length} টি লাইভ\n`;
+  text += `${getClientPackageLine(client)}\n`;
   await sendTelegramMessage(chatId, text, { reply_markup: getClientMainMenuKeyboard(client) });
 }
 
@@ -2062,6 +2174,11 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
   const trimmed = text.trim();
   const state = userStates[chatId] || { step: 'idle' };
   const activeClient = resolveClientForChat(chatId, state.tempData?.clientId) || client || getClientByChatId(chatId);
+
+  // Expired package: block all client controls; /start etc. still explain renewal.
+  if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID && isClientExpired(client)) {
+    return await sendClientExpiredMessage(chatId, client);
+  }
 
   if (trimmed === '/start' || trimmed === '/help' || trimmed === '/status' || trimmed === '/menu' || trimmed.toLowerCase() === 'hi' || trimmed.toLowerCase() === 'hello') {
     userStates[chatId] = { step: 'idle' };
@@ -2074,7 +2191,8 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
       + `• 🌐 সোশ্যাল লিংক: <b>${client.socialLinks.length}</b> টি সক্রিয়\n`
       + `• 🏷️ ব্যাজ: <b>${client.badges.length}</b> টি\n`
       + `• 📱 WhatsApp: <code>${escapeHtml(client.contact.whatsappNumber)}</code>\n`
-      + `• ✉️ Email: <code>${escapeHtml(client.contact.email)}</code>\n\n`
+      + `• ✉️ Email: <code>${escapeHtml(client.contact.email)}</code>\n`
+      + `${getClientPackageLine(client)}\n\n`
       + `👇 <b>কী পরিবর্তন করতে চান নির্বাচন করুন:</b>`;
     await sendTelegramMessage(chatId, msg, { reply_markup: getClientMainMenuKeyboard(client) });
     return msg;
@@ -2503,7 +2621,8 @@ async function completeClientCreation(
     tempData?.appName || 'My Bio',
     tempData?.shortName || 'BIO DATA',
     tempData?.logoUrl,
-    layoutStyle
+    layoutStyle,
+    tempData?.packageId
   );
 
   const clients = getClients();
@@ -2523,6 +2642,7 @@ async function completeClientCreation(
     + `• 🏷️ <b>অ্যাপের নাম:</b> <b>${escapeHtml(newClient.appName)}</b>\n`
     + `• 📱 <b>PWA শর্ট নেম:</b> <code>${escapeHtml(newClient.shortName)}</code>\n`
     + `• 🎨 <b>লেআউট স্টাইল:</b> <b>${layoutName}</b>\n`
+    + `${getClientPackageLine(newClient)}\n`
     + `• 🆔 <b>ক্লায়েন্ট আইডি:</b> <code>${newClient.id}</code>\n\n`
     + `📦 <b>স্বয়ংক্রিয়ভাবে ৩টি PWA ফাইল এবং স্বাগতম নির্দেশিকা ক্লায়েন্টের টেলিগ্রাম ইনবক্সে (Chat ID: <code>${newClient.chatId}</code>) পাঠায় দেওয়া হয়েছে!</b>`,
     { reply_markup: getAdminSingleClientKeyboard(newClient.id) }
@@ -2533,6 +2653,7 @@ async function completeClientCreation(
       newClient.chatId,
       `👋 <b>আসসালামু আলাইকুম ${escapeHtml(newClient.appName)}!</b>\n\n` +
       `আপনার প্রফেশনাল বায়ো ডাটা এবং PWA ওয়েবসাইট তৈরি সম্পন্ন হয়েছে! 🚀\n\n` +
+      `${getClientPackageLine(newClient)}\n\n` +
       `নিচে আপনার সাইটের ৩টি প্রয়োজনীয় ফাইল (<code>index.html</code>, <code>manifest.json</code>, <code>sw.js</code>) পাঠানো হচ্ছে:`
     );
     await sendClientFilesToTelegram(newClient.chatId, newClient);
@@ -2576,6 +2697,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
       await sendTelegramMessage(chatId, unknownMsg, {
         reply_markup: {
           inline_keyboard: [
+            [{ text: '📦 প্যাকেজ দেখুন', callback_data: 'show_packages' }],
             [{ text: '💬 টেলিগ্রামে অ্যাডমিনকে মেসেজ দিন', url: 'https://t.me/djhakar007ff' }],
             [{ text: '📱 WhatsApp এ যোগাযোগ করুন', url: 'https://wa.me/8801778526313' }],
             [{ text: '🌐 অফিসিয়াল বায়ো সাইট দেখুন', url: 'https://shuvopkofficial.github.io/biodata.com/' }]
@@ -2600,7 +2722,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
   // Admin Add Client Command: /newclient or /addclient
   if (trimmed === '/newclient' || trimmed === '/addclient') {
     userStates[chatId] = { step: 'admin_wizard_chatid', tempData: {} };
-    const msg = `👤 <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ১/২): ক্লায়েন্টের Telegram Chat ID</b>\n\n`
+    const msg = `👤 <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ১/৩): ক্লায়েন্টের Telegram Chat ID</b>\n\n`
       + `ক্লাইন্টের টেলিগ্রাম চ্যাট আইডিটি লিখে পাঠান:\n`
       + `<i>(ক্লাইন্ট টেলিগ্রামে @userinfobot এ স্টার্ট দিলে তার Chat ID পেয়ে যাবে, যেমন: <code>1234567890</code>)</i>\n\n`
       + `🔙 বাতিল করতে /cancel লিখুন`;
@@ -2637,7 +2759,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
       tempData: { clientChatId: rawId }
     };
 
-    const msg = `🏷️ <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ২/২): ক্লায়েন্টের নাম (Client Name)</b>\n\n`
+    const msg = `🏷️ <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ২/৩): ক্লায়েন্টের নাম (Client Name)</b>\n\n`
       + `ক্লায়েন্টের নাম বা সাইটের পূর্ণ নাম লিখে পাঠান:\n`
       + `<i>(যেমন: <code>Md Tamim</code> বা <code>Tamim - Bio Data</code>)</i>\n\n`
       + `🔙 বাতিল করতে /cancel লিখুন`;
@@ -2663,7 +2785,27 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
       logoUrl: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTfH9zfFpRCmlHhd3O2zdevPVkl63_176D67FiAnTlgTQ&s=10'
     };
 
-    return await completeClientCreation(chatId, tempData, 'social_first', senderName);
+    userStates[chatId] = { step: 'admin_wizard_package', tempData };
+    const msg = `📦 <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ৩/৩): প্যাকেজ নির্বাচন করুন</b>\n\n`
+      + `👤 ক্লায়েন্ট: <b>${escapeHtml(appName)}</b>\n\n`
+      + `নিচের বাটন থেকে প্যাকেজ বেছে নিন। সব প্যাকেজে একই ফিচার, শুধু মেয়াদ আলাদা:\n\n`
+      + PACKAGES.map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}`).join('\n')
+      + `\n\n🔙 বাতিল করতে /cancel লিখুন`;
+    await sendTelegramMessage(chatId, msg, { reply_markup: getPackageSelectionKeyboard('admin_wizard_package:') });
+    return msg;
+  }
+
+  // Admin Wizard Step 3: waiting for package button tap
+  if (state.step === 'admin_wizard_package') {
+    if (trimmed === '/cancel') {
+      userStates[chatId] = { step: 'idle' };
+      const cancelMsg = `🔙 <b>অপারেশন বাতিল করা হয়েছে!</b>\nমাস্টার অ্যাডমিন মেন্যুতে ফিরে যাওয়া হলো।`;
+      await sendTelegramMessage(chatId, cancelMsg, { reply_markup: getMainMenuKeyboard() });
+      return cancelMsg;
+    }
+    const msg = `📦 অনুগ্রহ করে উপরের বাটন থেকে একটি প্যাকেজ নির্বাচন করুন।\nবাতিল করতে /cancel লিখুন।`;
+    await sendTelegramMessage(chatId, msg, { reply_markup: getPackageSelectionKeyboard('admin_wizard_package:') });
+    return msg;
   }
 
   // Admin Broadcast Message Step
@@ -3708,6 +3850,93 @@ async function handleCallbackQuery(cb: any) {
     }
 
   // ==========================================
+  // PACKAGE CALLBACKS (non-user package list + admin wizard/renewal)
+  // ==========================================
+
+  if (data === 'show_packages') {
+    await sendPackagesList(chatId);
+    return;
+  }
+
+  const isAdminChat = String(chatId).trim() === TELEGRAM_ADMIN_CHAT_ID;
+
+  // Expired client: block all client control callbacks (admin unaffected).
+  if (!isAdminChat && data.startsWith('cl_')) {
+    const registered = getClientByChatId(chatId);
+    if (registered && isClientExpired(registered)) {
+      await sendClientExpiredMessage(chatId, registered);
+      return;
+    }
+  }
+
+  if (data.startsWith('admin_wizard_package:')) {
+    if (!isAdminChat) return;
+    const packageId = data.replace('admin_wizard_package:', '');
+    const state = userStates[chatId];
+    if (!getPackageById(packageId) || !state || state.step !== 'admin_wizard_package' || !state.tempData) {
+      await sendTelegramMessage(chatId, `⚠️ প্যাকেজ নির্বাচনের ধাপটি পাওয়া যায়নি। আবার নতুন ক্লায়েন্ট তৈরি শুরু করুন।`, { reply_markup: getMainMenuKeyboard() });
+      return;
+    }
+    await completeClientCreation(chatId, { ...state.tempData, packageId }, 'social_first', 'Admin');
+    return;
+  }
+
+  if (data.startsWith('admin_renew_client:')) {
+    if (!isAdminChat) return;
+    const clientId = data.replace('admin_renew_client:', '');
+    const client = getClientById(clientId);
+    if (!client) {
+      await sendTelegramMessage(chatId, `❌ ক্লায়েন্ট খুঁজে পাওয়া যায়নি!`, { reply_markup: getAdminClientsListKeyboard() });
+      return;
+    }
+    const msg = `🔄 <b>প্যাকেজ রিনিউ / আপগ্রেড: ${escapeHtml(client.appName)}</b>\n\n`
+      + `${getClientPackageLine(client)}\n\n`
+      + `নতুন প্যাকেজ নির্বাচন করুন। মেয়াদ বাকি থাকলে নতুন মেয়াদ বর্তমান মেয়াদের শেষ থেকে যোগ হবে:`;
+    await sendTelegramMessage(chatId, msg, { reply_markup: getPackageSelectionKeyboard(`admin_renew_package:${client.id}:`) });
+    return;
+  }
+
+  if (data.startsWith('admin_renew_package:')) {
+    if (!isAdminChat) return;
+    const parts = data.split(':');
+    const clientId = parts[1] || '';
+    const packageId = parts[2] || '';
+    const pkg = getPackageById(packageId);
+    const client = getClientById(clientId);
+    if (!pkg || !client) {
+      await sendTelegramMessage(chatId, `❌ ক্লায়েন্ট বা প্যাকেজ খুঁজে পাওয়া যায়নি!`, { reply_markup: getAdminClientsListKeyboard() });
+      return;
+    }
+    // Extend from current expiry when still active; otherwise start from now.
+    const now = new Date();
+    const currentExpiry = client.packageExpiresAt ? new Date(client.packageExpiresAt) : null;
+    const base = currentExpiry && !Number.isNaN(currentExpiry.getTime()) && currentExpiry.getTime() > now.getTime()
+      ? currentExpiry
+      : now;
+    const fields = buildPackageFields(pkg, base);
+    updateClientData(client.id, c => {
+      c.packageId = fields.packageId;
+      c.packageName = fields.packageName;
+      c.packageStartedAt = now.toISOString();
+      c.packageExpiresAt = fields.packageExpiresAt;
+    });
+    const updated = getClientById(client.id) || client;
+    addLog('edit', 'Master Admin', `প্যাকেজ রিনিউ: ${updated.appName} (${pkg.name})`);
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>প্যাকেজ রিনিউ সম্পন্ন!</b>\n\n👤 ক্লায়েন্ট: <b>${escapeHtml(updated.appName)}</b>\n${getClientPackageLine(updated)}`,
+      { reply_markup: getAdminSingleClientKeyboard(updated.id) }
+    );
+    if (updated.chatId && String(updated.chatId).trim() !== String(chatId).trim()) {
+      await sendTelegramMessage(
+        updated.chatId,
+        `🎉 <b>আপনার প্যাকেজ রিনিউ হয়েছে!</b>\n\n${getClientPackageLine(updated)}\n\nআপনার ওয়েবসাইট ও কন্ট্রোল প্যানেল আবার চালু আছে। /start দিয়ে শুরু করুন।`
+      ).catch(() => {});
+    }
+    return;
+  }
+
+  // ==========================================
   // ADMIN RESELLER CALLBACKS
   // ==========================================
 
@@ -3777,7 +4006,7 @@ async function handleCallbackQuery(cb: any) {
 
   if (data === 'admin_btn_add_client') {
     userStates[chatId] = { step: 'admin_wizard_chatid', tempData: {} };
-    const msg = `👤 <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ১/২): ক্লায়েন্টের Telegram Chat ID</b>\n\n`
+    const msg = `👤 <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ১/৩): ক্লায়েন্টের Telegram Chat ID</b>\n\n`
       + `ক্লাইন্টের টেলিগ্রাম চ্যাট আইডিটি লিখে পাঠান:\n`
       + `<i>(ক্লাইন্ট টেলিগ্রামে @userinfobot এ স্টার্ট দিলে তার Chat ID পেয়ে যাবে, যেমন: <code>1234567890</code>)</i>\n\n`
       + `🔙 বাতিল করতে /cancel লিখুন`;
@@ -3813,6 +4042,7 @@ async function handleCallbackQuery(cb: any) {
       + `• 🛠️ <b>সাভিস সংখ্যা:</b> ${client.services.length}টি লাইভ\n`
       + `• 🌐 <b>সোশ্যাল লিংক:</b> ${client.socialLinks.length}টি\n`
       + `• 📱 <b>WhatsApp:</b> <code>${escapeHtml(client.contact.whatsappNumber)}</code>\n`
+      + `${getClientPackageLine(client)}\n`
       + `• 📅 <b>তৈরি:</b> ${new Date(client.createdAt).toLocaleDateString('bn-BD')}\n\n`
       + `<i>নিচের বাটন চেপে ৩টি ফাইল ডাউনলোড করুন অথবা ক্লায়েন্ট মুছুন:</i>`;
 

@@ -42,6 +42,12 @@ export interface ClientRecord {
   };
   layoutStyle?: 'ultra_bento_3d' | 'shuvox_lightning_cyber' | 'classic_stacked' | 'services_first' | 'editorial_minimalist' | string;
   themeStyle?: string;
+  // Package / expiry (see src/packages.ts). Optional: legacy clients have none
+  // of these and must keep working forever; packageExpiresAt null = lifetime.
+  packageId?: string;
+  packageName?: string;
+  packageStartedAt?: string;
+  packageExpiresAt?: string | null;
 }
 
 function escapeHtml(text: string): string {
@@ -168,6 +174,10 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
     contact: client.contact,
     layoutStyle: client.layoutStyle || 'ultra_bento_3d',
     themeStyle: client.themeStyle || 'shuvox_lightning_cyber',
+    packageId: client.packageId || null,
+    packageName: client.packageName || null,
+    packageStartedAt: client.packageStartedAt || null,
+    packageExpiresAt: client.packageExpiresAt ?? null,
     updatedAt: client.createdAt
   });
 
@@ -794,6 +804,18 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
     <span id="toastMsg">লাইভ সিঙ্ক সম্পন্ন হয়েছে</span>
   </div>
 
+  <!-- Package Expired / Renewal Notice (shown only when packageExpiresAt has passed) -->
+  <div id="packageExpiredOverlay" class="fixed inset-0 z-[100] hidden items-center justify-center bg-black/85 backdrop-blur-sm px-4">
+    <div class="max-w-sm w-full rounded-3xl bg-zinc-950 border border-red-500/40 shadow-2xl p-6 text-center">
+      <div class="text-5xl mb-3">⏰</div>
+      <h2 class="text-xl font-extrabold text-white mb-2">মেয়াদ শেষ হয়ে গেছে</h2>
+      <p class="text-sm text-zinc-300 leading-relaxed mb-1">এই ওয়েবসাইটের প্যাকেজের মেয়াদ শেষ।</p>
+      <p class="text-sm text-zinc-400 leading-relaxed mb-5">সাইটটি আবার চালু করতে রিনিউ করুন — অ্যাডমিনের সাথে যোগাযোগ করুন।</p>
+      <a href="https://t.me/djhakar007ff" target="_blank" rel="noopener" class="block w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-400 to-blue-500 text-zinc-950 font-bold text-sm mb-2">💬 টেলিগ্রামে অ্যাডমিনকে মেসেজ দিন</a>
+      <a href="https://wa.me/8801778526313" target="_blank" rel="noopener" class="block w-full py-3 rounded-2xl bg-emerald-500 text-white font-bold text-sm">📱 WhatsApp এ যোগাযোগ করুন</a>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script>
     var CLIENT_ID = "${escapeHtml(client.id)}";
@@ -1093,10 +1115,31 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
       }
     }
 
+    // 8.5 Package expiry check: legacy (no package fields) and lifetime
+    // (packageExpiresAt null) clients never see the renewal notice.
+    function checkPackageExpiry(data) {
+      var overlay = document.getElementById('packageExpiredOverlay');
+      if (!overlay || !data) return;
+      var hasPackage = !!(data.packageId || data.packageName || data.packageStartedAt);
+      var expired = false;
+      if (hasPackage && data.packageExpiresAt) {
+        var expiryMs = new Date(data.packageExpiresAt).getTime();
+        if (!isNaN(expiryMs) && expiryMs <= Date.now()) expired = true;
+      }
+      if (expired) {
+        overlay.classList.remove('hidden');
+        overlay.classList.add('flex');
+      } else {
+        overlay.classList.add('hidden');
+        overlay.classList.remove('flex');
+      }
+    }
+
     // 9. Apply All Data Live
     var lastSignature = '';
     function applyAllData(data, shouldToast) {
       if (!data || typeof data !== 'object') return;
+      checkPackageExpiry(data);
       var currentLayout = data.layoutStyle || 'ultra_bento_3d';
       var sig = (data.updatedAt || '') + '_' + currentLayout + '_' + (data.profile ? data.profile.name : '') + '_' + (data.services ? data.services.length : 0);
       if (sig === lastSignature) return;
@@ -1118,7 +1161,15 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
     try {
       var cached = localStorage.getItem('bio_cache_' + CLIENT_ID);
       if (cached) {
-        applyAllData(JSON.parse(cached), false);
+        var cachedData = JSON.parse(cached);
+        // Old caches may predate the package system; fall back to embedded expiry.
+        if (cachedData && cachedData.packageExpiresAt === undefined) {
+          cachedData.packageId = initialEmbeddedData.packageId;
+          cachedData.packageName = initialEmbeddedData.packageName;
+          cachedData.packageStartedAt = initialEmbeddedData.packageStartedAt;
+          cachedData.packageExpiresAt = initialEmbeddedData.packageExpiresAt;
+        }
+        applyAllData(cachedData, false);
       } else {
         applyAllData(initialEmbeddedData, false);
       }
