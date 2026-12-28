@@ -24,6 +24,11 @@ import {
   decideOrder,
   createOrder
 } from './src/orders';
+import {
+  ReminderStage,
+  selectReminderStage,
+  applyReminderMarkers
+} from './src/reminders';
 
 dotenv.config();
 
@@ -819,6 +824,95 @@ async function sendClientExpiredMessage(chatId: string, client: ClientRecord) {
     }
   });
   return msg;
+}
+
+// ==========================================
+// EXPIRY REMINDERS (3d / 1d / expired, once per expiry date)
+// Checked ~1 minute after boot (after Firebase restore) and then
+// every 6 hours. Sent markers persist on the client record via the
+// normal save + Firebase sync path, so restarts never resend.
+// ==========================================
+
+function toBengaliDigits(n: number): string {
+  return String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+}
+
+function buildReminderMessage(client: ClientRecord, stage: ReminderStage, daysRemaining: number): string {
+  const name = escapeHtml(client.profile?.name || client.appName || '');
+  const pkgName = escapeHtml(client.packageName || '');
+  const expiryDate = formatPackageDate(client.packageExpiresAt);
+  if (stage === 'expired') {
+    return `⏰ <b>আসসালামু আলাইকুম ${name}!</b>\n\n`
+      + `আপনার <b>${pkgName}</b> প্যাকেজের মেয়াদ শেষ হয়ে গেছে (${expiryDate})। ⛔\n\n`
+      + `মেয়াদ শেষ থাকায় আপনার ওয়েবসাইটে রিনিউ নোটিশ দেখাচ্ছে এবং কন্ট্রোল প্যানেল সাময়িকভাবে বন্ধ আছে।\n\n`
+      + `🔄 <b>রিনিউ করতে</b> নিচের “এখনই রিনিউ করুন” বাটনে চাপ দিয়ে বিকাশ/নগদে পেমেন্ট করুন। রিনিউ হলেই সব আবার আগের মতো চালু হয়ে যাবে, আপনার ডেটা সব ঠিক থাকবে।`;
+  }
+  const daysText = daysRemaining <= 0
+    ? 'আজই'
+    : `আর মাত্র <b>${toBengaliDigits(daysRemaining)} দিন</b> বাকি`;
+  return `⏳ <b>আসসালামু আলাইকুম ${name}!</b>\n\n`
+    + `আপনার <b>${pkgName}</b> প্যাকেজের মেয়াদ শেষ হতে যাচ্ছে — ${daysText} (মেয়াদ শেষ: ${expiryDate})।\n\n`
+    + `মেয়াদ শেষ হয়ে গেলে ওয়েবসাইট ও কন্ট্রোল প্যানেল সাময়িকভাবে বন্ধ হয়ে যাবে। ঝামেলা এড়াতে আগেই রিনিউ করে নিন।\n\n`
+    + `🔄 <b>রিনিউ করতে</b> নিচের “এখনই রিনিউ করুন” বাটনে চাপ দিয়ে বিকাশ/নগদে পেমেন্ট করুন।`;
+}
+
+let expiryReminderRunInProgress = false;
+
+async function runExpiryReminderCheck() {
+  if (expiryReminderRunInProgress) return;
+  expiryReminderRunInProgress = true;
+  try {
+    const now = new Date();
+    for (const client of getClients()) {
+      try {
+        const decision = selectReminderStage(now, client.packageExpiresAt, client.remindersSent);
+        if (!decision || !client.packageExpiresAt) continue;
+        const expiryAtSend = client.packageExpiresAt;
+
+        const res = await sendTelegramMessage(
+          client.chatId,
+          buildReminderMessage(client, decision.stage, decision.daysRemaining),
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '🛒 এখনই রিনিউ করুন', callback_data: 'buy_package' }]
+              ]
+            }
+          }
+        );
+        if (!res?.ok) {
+          // Not marked: next scheduled run retries (no tight loop).
+          console.warn(`⚠️ Expiry reminder (${decision.stage}) failed for client ${client.id}; will retry next run.`);
+          continue;
+        }
+
+        // Mark sent only after successful delivery; skip if the
+        // client renewed (expiry changed) while sending.
+        updateClientData(client.id, c => {
+          if (c.packageExpiresAt === expiryAtSend) {
+            c.remindersSent = applyReminderMarkers(c.remindersSent, expiryAtSend, decision.stage);
+          }
+        });
+        console.log(`⏰ Expiry reminder (${decision.stage}) sent to client ${client.appName} (${client.id})`);
+
+        if (decision.stage === 'expired') {
+          await sendTelegramMessage(
+            TELEGRAM_ADMIN_CHAT_ID,
+            `⏰ <b>ক্লায়েন্টের মেয়াদ শেষ!</b>\n\n`
+            + `👤 নাম: <b>${escapeHtml(client.profile?.name || client.appName || '')}</b>\n`
+            + `🆔 Chat ID: <code>${escapeHtml(String(client.chatId))}</code>\n`
+            + `📦 প্যাকেজ: <b>${escapeHtml(client.packageName || '')}</b>\n`
+            + `📅 মেয়াদ শেষ: ${formatPackageDate(client.packageExpiresAt)}\n\n`
+            + `ক্লায়েন্টকে রিনিউ নোটিশ পাঠানো হয়েছে।`
+          );
+        }
+      } catch (err) {
+        console.error(`Expiry reminder error for client ${client.id}:`, err);
+      }
+    }
+  } finally {
+    expiryReminderRunInProgress = false;
+  }
 }
 
 // Execute pull on startup immediately
@@ -5745,6 +5839,15 @@ setInterval(() => {
     startTelegramPolling().catch(e => console.error('Watchdog restart error:', e));
   }
 }, 5000);
+
+// Expiry reminders: first check ~1 minute after boot (after Firebase
+// restore), then every 6 hours.
+setTimeout(() => {
+  runExpiryReminderCheck().catch(e => console.error('Expiry reminder check error:', e));
+}, 60 * 1000);
+setInterval(() => {
+  runExpiryReminderCheck().catch(e => console.error('Expiry reminder check error:', e));
+}, 6 * 60 * 60 * 1000);
 
 // Keep-alive internal self pinger every 5 seconds to prevent Node process idle suspension
 setInterval(() => {

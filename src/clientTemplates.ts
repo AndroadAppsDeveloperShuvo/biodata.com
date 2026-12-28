@@ -48,6 +48,9 @@ export interface ClientRecord {
   packageName?: string;
   packageStartedAt?: string;
   packageExpiresAt?: string | null;
+  // Expiry reminder markers (see src/reminders.ts), keyed by
+  // `${expiryDateDhaka}:${stage}` so each stage fires once per expiry.
+  remindersSent?: Record<string, boolean>;
 }
 
 function escapeHtml(text: string): string {
