@@ -17,6 +17,13 @@ import {
   getPackageStatus,
   isClientExpired
 } from './src/packages';
+import {
+  PaymentOrder,
+  parsePaymentReply,
+  isDuplicateTrxId,
+  decideOrder,
+  createOrder
+} from './src/orders';
 
 dotenv.config();
 
@@ -57,6 +64,7 @@ const BADGES_FILE = path.join(DATA_DIR, 'badges.json');
 const FIREBASE_FILE = path.join(DATA_DIR, 'firebase.json');
 const LOGS_FILE = path.join(DATA_DIR, 'logs.json');
 const CLIENTS_FILE = path.join(DATA_DIR, 'clients.json');
+const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const THEME_FILE = path.join(DATA_DIR, 'theme.json');
 
 export interface ProfileInfo {
@@ -432,6 +440,19 @@ async function pullFromFirebase() {
         }
       }
     }
+
+    // Pull payment orders data from Firebase
+    const ordersRes = await fetch(`${baseUrl}/orders.json`);
+    if (ordersRes.ok) {
+      const fbOrders = await ordersRes.json();
+      if (fbOrders && typeof fbOrders === 'object') {
+        const orderList: PaymentOrder[] = Array.isArray(fbOrders) ? fbOrders : Object.values(fbOrders);
+        if (orderList.length > 0) {
+          fs.writeFileSync(ORDERS_FILE, JSON.stringify(orderList, null, 2), 'utf-8');
+          console.log(`✅ Successfully restored ${orderList.length} payment orders from Firebase!`);
+        }
+      }
+    }
   } catch (err) {
     console.warn('⚠️ Could not pull from Firebase on startup:', err);
   }
@@ -600,6 +621,60 @@ function createNewClient(
 }
 
 // ==========================================
+// PAYMENT ORDER STORAGE (bKash / Nagad manual verification)
+// ==========================================
+
+const PAYMENT_NUMBER = '01778526313'; // bKash + Nagad, both Personal (Send Money)
+
+function getOrders(): PaymentOrder[] {
+  try {
+    const data = JSON.parse(fs.readFileSync(ORDERS_FILE, 'utf-8'));
+    const list: PaymentOrder[] = Array.isArray(data) ? data : Object.values(data);
+    return list.filter(o => o && o.id);
+  } catch {
+    return [];
+  }
+}
+
+function saveOrders(orders: PaymentOrder[]): boolean {
+  try {
+    fs.writeFileSync(ORDERS_FILE, JSON.stringify(orders, null, 2), 'utf-8');
+    return true;
+  } catch (err) {
+    console.error('Error saving orders:', err);
+    return false;
+  }
+}
+
+async function syncOrderToFirebase(order: PaymentOrder) {
+  const cfg = getFirebaseConfig();
+  if (!cfg.url || !cfg.url.startsWith('http')) return;
+  const baseUrl = cfg.url.replace(/\/+$/, '');
+  try {
+    await fetch(`${baseUrl}/orders/${order.id}.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...order, updatedAt: new Date().toISOString() })
+    });
+    console.log(`✅ Order ${order.id} (${order.status}) synced to Firebase`);
+  } catch (err) {
+    console.error(`Firebase sync error for order ${order.id}:`, err);
+  }
+}
+
+function getOrderById(id: string): PaymentOrder | undefined {
+  return getOrders().find(o => o.id === id);
+}
+
+function updateOrder(order: PaymentOrder) {
+  const orders = getOrders();
+  const idx = orders.findIndex(o => o.id === order.id);
+  if (idx >= 0) orders[idx] = order; else orders.push(order);
+  saveOrders(orders);
+  syncOrderToFirebase(order);
+}
+
+// ==========================================
 // PACKAGE / EXPIRY HELPERS (definitions in src/packages.ts)
 // ==========================================
 
@@ -659,13 +734,61 @@ function getPackagesListText(): string {
   for (const pkg of PACKAGES) {
     text += `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}${pkg.strikePrice ? ' 🎉 অফার!' : ''}\n`;
   }
-  text += `\n🛒 <b>কিনতে চাইলে</b> নিচের বাটনে অ্যাডমিনের সাথে যোগাযোগ করুন। পেমেন্টের পর আপনার টেলিগ্রাম Chat ID দিয়ে অ্যাক্সেস চালু করে দেওয়া হবে।`;
+  text += `\n🛒 <b>কিনতে চাইলে</b> নিচের “প্যাকেজ কিনুন” বাটনে চাপ দিন। বিকাশ/নগদে পেমেন্ট করে TrxID দিলেই অ্যাডমিন যাচাই করে আপনার অ্যাক্সেস চালু করে দেবেন।`;
   return text;
 }
 
 async function sendPackagesList(chatId: string) {
   const text = getPackagesListText();
-  await sendTelegramMessage(chatId, text, { reply_markup: getBuyContactKeyboard() });
+  await sendTelegramMessage(chatId, text, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }],
+        ...getBuyContactKeyboard().inline_keyboard
+      ]
+    }
+  });
+  return text;
+}
+
+/** Step 1 of buying: pick one of the 5 packages. */
+async function sendBuyPackageMenu(chatId: string) {
+  const text = `🛒 <b>প্যাকেজ কিনুন</b>\n\nকোন প্যাকেজটি নিতে চান নির্বাচন করুন:\n\n`
+    + PACKAGES.map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}`).join('\n')
+    + `\n\n💳 পেমেন্ট: <b>বিকাশ / নগদ (Personal)</b> — Send Money`;
+  await sendTelegramMessage(chatId, text, {
+    reply_markup: {
+      inline_keyboard: [
+        ...getPackageSelectionKeyboard('buy_package:').inline_keyboard,
+        [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
+      ]
+    }
+  });
+  return text;
+}
+
+/** Step 2 of buying: payment instructions, then wait for the TrxID reply. */
+async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerName: string, buyerUsername?: string) {
+  userStates[chatId] = {
+    step: 'order_await_trxid',
+    tempData: { packageId: pkg.id, buyerName, buyerUsername }
+  };
+  const text = `💳 <b>পেমেন্ট করুন — ${pkg.name} (${pkg.durationLabel})</b>\n\n`
+    + `💰 পরিমাণ: <b>${pkg.price}৳</b>\n\n`
+    + `📱 <b>বিকাশ (Personal):</b> <code>${PAYMENT_NUMBER}</code> — <b>Send Money</b> করুন\n`
+    + `📱 <b>নগদ (Personal):</b> <code>${PAYMENT_NUMBER}</code> — <b>Send Money</b> করুন\n\n`
+    + `✅ টাকা পাঠানোর পর এই চ্যাটে আপনার <b>Transaction ID (TrxID)</b> লিখে পাঠান।\n`
+    + `চাইলে সাথে যে নম্বর থেকে টাকা পাঠিয়েছেন সেটাও লিখতে পারেন, যেমন:\n`
+    + `<code>9HX7K2LM4P 01XXXXXXXXX</code>\n\n`
+    + `⏳ TrxID পেলেই অ্যাডমিন যাচাই করে আপনার প্যাকেজ চালু করে দেবেন।\n`
+    + `🔙 বাতিল করতে নিচের বাটন চাপুন অথবা /cancel লিখুন।`;
+  await sendTelegramMessage(chatId, text, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
+      ]
+    }
+  });
   return text;
 }
 
@@ -686,8 +809,15 @@ async function sendClientExpiredMessage(chatId: string, client: ClientRecord) {
   const msg = `⏰ <b>আসসালামু আলাইকুম ${escapeHtml(client.profile.name)}!</b>\n\n`
     + `আপনার <b>${escapeHtml(client.packageName || '')}</b> প্যাকেজের মেয়াদ শেষ হয়ে গেছে (${formatPackageDate(status.expiresAt)})। ⛔\n\n`
     + `মেয়াদ শেষ থাকায় ওয়েবসাইটে রিনিউ নোটিশ দেখাচ্ছে এবং কন্ট্রোল প্যানেল সাময়িকভাবে বন্ধ আছে।\n\n`
-    + `🔄 <b>রিনিউ করতে</b> নিচের বাটনে অ্যাডমিনের সাথে যোগাযোগ করুন। রিনিউ হলেই সব আবার আগের মতো চালু হয়ে যাবে, আপনার ডেটা সব ঠিক থাকবে।`;
-  await sendTelegramMessage(chatId, msg, { reply_markup: getBuyContactKeyboard() });
+    + `🔄 <b>রিনিউ করতে</b> নিচের “প্যাকেজ কিনুন / রিনিউ করুন” বাটনে চাপ দিয়ে বিকাশ/নগদে পেমেন্ট করুন। রিনিউ হলেই সব আবার আগের মতো চালু হয়ে যাবে, আপনার ডেটা সব ঠিক থাকবে।`;
+  await sendTelegramMessage(chatId, msg, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '🛒 প্যাকেজ কিনুন / রিনিউ করুন', callback_data: 'buy_package' }],
+        ...getBuyContactKeyboard().inline_keyboard
+      ]
+    }
+  });
   return msg;
 }
 
@@ -1092,6 +1222,8 @@ interface TelegramUserState {
     | 'admin_wizard_layout'
     | 'admin_wizard_package'
     | 'admin_broadcast_msg'
+    // Payment order flow
+    | 'order_await_trxid'
     // Client self-management flows
     | 'client_prof_name'
     | 'client_prof_handle'
@@ -1299,12 +1431,16 @@ async function answerCallbackQuery(callbackQueryId: string, text?: string) {
 
 function getMainMenuKeyboard() {
   const clients = getClients();
+  const pendingOrders = getOrders().filter(o => o.status === 'pending').length;
 
   return {
     inline_keyboard: [
       [
         { text: `👥 ক্লায়েন্ট সেল ও ম্যানেজমেন্ট (${clients.length} জন)`, callback_data: 'admin_menu_clients' },
         { text: '📢 ক্লায়েন্ট নোটিশ পাঠান', callback_data: 'admin_menu_broadcast' }
+      ],
+      [
+        { text: `🧾 অর্ডারসমূহ${pendingOrders > 0 ? ` (⏳ ${pendingOrders}টি পেন্ডিং)` : ''}`, callback_data: 'admin_menu_orders' }
       ],
       [
         { text: '⚡ Webhook ২৪/৭ কন্ট্রোল', callback_data: 'admin_webhook_menu' },
@@ -1684,6 +1820,9 @@ function getClientMainMenuKeyboard(client: ClientRecord) {
       [
         { text: '📱 PWA অ্যাপ সেটিংস & ৩টি ফাইল', callback_data: `cl_pwa_menu:${client.id}` },
         { text: '🎨 লেআউট & থিম', callback_data: `cl_layout_theme_main:${client.id}` }
+      ],
+      [
+        { text: '🛒 প্যাকেজ কিনুন / রিনিউ করুন', callback_data: 'buy_package' }
       ]
     ]
   };
@@ -2664,6 +2803,189 @@ async function completeClientCreation(
   return 'Client created successfully';
 }
 
+// ==========================================
+// PAYMENT ORDER FLOW (buyer submits TrxID -> admin approves/rejects)
+// ==========================================
+
+/** Extend a client's package (from current expiry when still active). */
+function renewClientPackage(client: ClientRecord, pkg: PackageDef): ClientRecord {
+  const now = new Date();
+  const currentExpiry = client.packageExpiresAt ? new Date(client.packageExpiresAt) : null;
+  const base = currentExpiry && !Number.isNaN(currentExpiry.getTime()) && currentExpiry.getTime() > now.getTime()
+    ? currentExpiry
+    : now;
+  const fields = buildPackageFields(pkg, base);
+  updateClientData(client.id, c => {
+    c.packageId = fields.packageId;
+    c.packageName = fields.packageName;
+    c.packageStartedAt = now.toISOString();
+    c.packageExpiresAt = fields.packageExpiresAt;
+  });
+  return getClientById(client.id) || client;
+}
+
+/** Buyer replied with TrxID: create pending order and notify admin. */
+async function handleOrderTrxIdSubmission(chatId: string, text: string, senderName: string) {
+  const state = userStates[chatId];
+  const pkg = getPackageById(state?.tempData?.packageId);
+  if (!pkg) {
+    userStates[chatId] = { step: 'idle' };
+    const msg = `⚠️ অর্ডারের ধাপটি পাওয়া যায়নি। আবার “প্যাকেজ কিনুন” বাটন থেকে শুরু করুন।`;
+    await sendTelegramMessage(chatId, msg, {
+      reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+    });
+    return msg;
+  }
+
+  const parsed = parsePaymentReply(text);
+  if (!parsed) {
+    const msg = `❌ <b>সঠিক TrxID পাওয়া যায়নি।</b>\n\n`
+      + `বিকাশ/নগদে <b>${pkg.price}৳</b> Send Money করার পর মেসেজে আসা <b>Transaction ID (TrxID)</b> ঠিকমতো লিখে আবার পাঠান, যেমন: <code>9HX7K2LM4P</code>\n`
+      + `চাইলে সাথে আপনার নম্বরটাও লিখতে পারেন।\n\n`
+      + `🔙 বাতিল করতে /cancel লিখুন।`;
+    await sendTelegramMessage(chatId, msg, {
+      reply_markup: { inline_keyboard: [[{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]] }
+    });
+    return msg;
+  }
+
+  const orders = getOrders();
+  const order = createOrder({
+    buyerChatId: chatId,
+    buyerName: state?.tempData?.buyerName || senderName,
+    buyerUsername: state?.tempData?.buyerUsername,
+    packageId: pkg.id,
+    packageName: pkg.name,
+    amount: pkg.price,
+    trxId: parsed.trxId,
+    senderNumber: parsed.senderNumber,
+    duplicateTrxId: isDuplicateTrxId(orders, parsed.trxId)
+  });
+  orders.push(order);
+  saveOrders(orders);
+  syncOrderToFirebase(order);
+  userStates[chatId] = { step: 'idle' };
+  addLog('add', order.buyerName, `নতুন পেমেন্ট অর্ডার: ${pkg.name} ${pkg.price}৳ (TrxID: ${order.trxId})`);
+
+  const confirmMsg = `✅ <b>আপনার অর্ডার পাওয়া গেছে!</b>\n\n`
+    + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel}) — <b>${pkg.price}৳</b>\n`
+    + `🧾 TrxID: <code>${order.trxId}</code>\n\n`
+    + `⏳ অ্যাডমিন পেমেন্ট যাচাই করে আপনার প্যাকেজ চালু করে দেবেন। চালু হলেই এই বটেই জানিয়ে দেওয়া হবে। ধন্যবাদ! 🙏`;
+  await sendTelegramMessage(chatId, confirmMsg);
+
+  const adminMsg = `🧾 <b>নতুন পেমেন্ট অর্ডার!</b>\n\n`
+    + `👤 ক্রেতা: <b>${escapeHtml(order.buyerName)}</b>${order.buyerUsername ? ` (@${escapeHtml(order.buyerUsername)})` : ''}\n`
+    + `💬 Chat ID: <code>${order.buyerChatId}</code>\n`
+    + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel})\n`
+    + `💰 পরিমাণ: <b>${order.amount}৳</b>\n`
+    + `🧾 TrxID: <code>${order.trxId}</code>\n`
+    + (order.senderNumber ? `📱 প্রেরকের নম্বর: <code>${order.senderNumber}</code>\n` : '')
+    + (order.duplicateTrxId ? `\n⚠️ <b>সতর্কতা:</b> এই TrxID আগের একটি অর্ডারেও ব্যবহার হয়েছে! ভালো করে যাচাই করুন।\n` : '')
+    + `\nবিকাশ/নগদে টাকা এসেছে কিনা যাচাই করে সিদ্ধান্ত নিন:`;
+  await sendTelegramMessage(TELEGRAM_ADMIN_CHAT_ID, adminMsg, {
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '✅ Approve (চালু করুন)', callback_data: `admin_order_approve:${order.id}` },
+          { text: '❌ Reject', callback_data: `admin_order_reject:${order.id}` }
+        ]
+      ]
+    }
+  }).catch(() => {});
+
+  return confirmMsg;
+}
+
+/** Admin approved an order: create client (new buyer) or renew (existing). */
+async function approveOrder(chatId: string, orderId: string) {
+  const order = getOrderById(orderId);
+  if (!order) {
+    await sendTelegramMessage(chatId, `❌ অর্ডারটি খুঁজে পাওয়া যায়নি!`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  const decided = decideOrder(order, 'approved');
+  if (!decided) {
+    await sendTelegramMessage(chatId,
+      `ℹ️ এই অর্ডারটি আগেই <b>${order.status === 'approved' ? 'Approve' : 'Reject'}</b> করা হয়েছে। আবার কিছু করা হলো না।`,
+      { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  const pkg = getPackageById(order.packageId);
+  if (!pkg) {
+    await sendTelegramMessage(chatId, `❌ অর্ডারের প্যাকেজটি খুঁজে পাওয়া যায়নি!`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  updateOrder(decided);
+  addLog('edit', 'Master Admin', `অর্ডার Approve: ${order.buyerName} (${pkg.name} ${order.amount}৳, TrxID: ${order.trxId})`);
+
+  const existing = getClientByChatId(order.buyerChatId);
+  if (existing) {
+    const updated = renewClientPackage(existing, pkg);
+    await sendTelegramMessage(chatId,
+      `✅ <b>অর্ডার Approve সম্পন্ন!</b>\n\n👤 ক্লায়েন্ট: <b>${escapeHtml(updated.appName)}</b>\n${getClientPackageLine(updated)}`,
+      { reply_markup: getAdminSingleClientKeyboard(updated.id) });
+    await sendTelegramMessage(order.buyerChatId,
+      `🎉 <b>আপনার পেমেন্ট যাচাই সম্পন্ন, প্যাকেজ রিনিউ হয়েছে!</b>\n\n${getClientPackageLine(updated)}\n\nআপনার ওয়েবসাইট ও কন্ট্রোল প্যানেল চালু আছে। /start দিয়ে শুরু করুন।`
+    ).catch(() => {});
+  } else {
+    await completeClientCreation(chatId, {
+      clientChatId: order.buyerChatId,
+      appName: order.buyerName,
+      shortName: 'BIO DATA',
+      logoUrl: '',
+      packageId: pkg.id
+    }, 'social_first', 'Admin');
+  }
+}
+
+/** Admin rejected an order: notify buyer politely. */
+async function rejectOrder(chatId: string, orderId: string) {
+  const order = getOrderById(orderId);
+  if (!order) {
+    await sendTelegramMessage(chatId, `❌ অর্ডারটি খুঁজে পাওয়া যায়নি!`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  const decided = decideOrder(order, 'rejected');
+  if (!decided) {
+    await sendTelegramMessage(chatId,
+      `ℹ️ এই অর্ডারটি আগেই <b>${order.status === 'approved' ? 'Approve' : 'Reject'}</b> করা হয়েছে। আবার কিছু করা হলো না।`,
+      { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  updateOrder(decided);
+  addLog('edit', 'Master Admin', `অর্ডার Reject: ${order.buyerName} (${order.packageName} ${order.amount}৳, TrxID: ${order.trxId})`);
+  await sendTelegramMessage(chatId,
+    `❌ <b>অর্ডার Reject করা হয়েছে।</b>\n\n👤 ক্রেতা: <b>${escapeHtml(order.buyerName)}</b>\n🧾 TrxID: <code>${order.trxId}</code>`,
+    { reply_markup: getMainMenuKeyboard() });
+  await sendTelegramMessage(order.buyerChatId,
+    `😔 <b>দুঃখিত, আপনার পেমেন্টটি যাচাই করা যায়নি।</b>\n\n`
+    + `🧾 TrxID: <code>${order.trxId}</code>\n\n`
+    + `টাকা পাঠিয়ে থাকলে অনুগ্রহ করে সঠিক TrxID সহ অ্যাডমিনের সাথে যোগাযোগ করুন, আমরা দেখে নেব।`,
+    { reply_markup: getBuyContactKeyboard() }
+  ).catch(() => {});
+}
+
+/** Admin orders list (most recent first, pending actionable). */
+async function sendAdminOrdersList(chatId: string) {
+  const orders = getOrders().slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  if (orders.length === 0) {
+    await sendTelegramMessage(chatId, `🧾 <b>অর্ডারসমূহ</b>\n\nএখনো কোনো অর্ডার আসেনি।`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  const statusLabel = (o: PaymentOrder) =>
+    o.status === 'pending' ? '⏳ পেন্ডিং' : o.status === 'approved' ? '✅ Approve' : '❌ Reject';
+  let text = `🧾 <b>অর্ডারসমূহ (সর্বশেষ ${Math.min(orders.length, 15)}টি):</b>\n\n`;
+  for (const o of orders.slice(0, 15)) {
+    text += `${statusLabel(o)} — <b>${escapeHtml(o.buyerName)}</b> • ${escapeHtml(o.packageName)} ${o.amount}৳ • TrxID: <code>${o.trxId}</code>${o.duplicateTrxId ? ' ⚠️ডুপ্লিকেট' : ''}\n`;
+  }
+  const rows: any[] = orders.filter(o => o.status === 'pending').slice(0, 10).map(o => ([
+    { text: `✅ ${o.buyerName} (${o.amount}৳)`, callback_data: `admin_order_approve:${o.id}` },
+    { text: '❌ Reject', callback_data: `admin_order_reject:${o.id}` }
+  ]));
+  rows.push([{ text: '🔙 প্রধান মেন্যু', callback_data: 'cmd_menu' }]);
+  await sendTelegramMessage(chatId, text, { reply_markup: { inline_keyboard: rows } });
+}
+
 // Handle User Message Text
 async function handleUserMessage(chatId: string, text: string, senderName: string = 'User') {
   try {
@@ -2672,6 +2994,23 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
 
     const isAdmin = String(chatId).trim() === TELEGRAM_ADMIN_CHAT_ID;
     let registeredClient = getClientByChatId(chatId);
+
+    // Payment order flow first: works for non-users, clients and expired
+    // clients alike (never blocked by the expiry block below).
+    if (state.step === 'order_await_trxid') {
+      if (trimmed === '/cancel') {
+        userStates[chatId] = { step: 'idle' };
+        const msg = `🔙 <b>অর্ডার বাতিল করা হয়েছে।</b>\nআবার কিনতে চাইলে নিচের বাটনে চাপ দিন।`;
+        await sendTelegramMessage(chatId, msg, {
+          reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+        });
+        return msg;
+      }
+      return await handleOrderTrxIdSubmission(chatId, text, senderName);
+    }
+    if (trimmed === '/buy' || trimmed === '/order') {
+      return await sendBuyPackageMenu(chatId);
+    }
 
     // If active user state is a client step, route to handleClientUserMessage
     if (state.step && (state.step.startsWith('client_') || state.step.startsWith('cl_'))) {
@@ -3858,6 +4197,50 @@ async function handleCallbackQuery(cb: any) {
     return;
   }
 
+  // PAYMENT ORDER CALLBACKS (buy flow open to non-users/clients/expired)
+  if (data === 'buy_package') {
+    await sendBuyPackageMenu(chatId);
+    return;
+  }
+
+  if (data.startsWith('buy_package:')) {
+    const pkg = getPackageById(data.replace('buy_package:', ''));
+    if (!pkg) {
+      await sendTelegramMessage(chatId, `❌ প্যাকেজটি খুঁজে পাওয়া যায়নি!`);
+      return;
+    }
+    const fromName = [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(' ') || 'User';
+    await sendPaymentInstructions(chatId, pkg, fromName, cb.from?.username || undefined);
+    return;
+  }
+
+  if (data === 'order_cancel') {
+    userStates[chatId] = { step: 'idle' };
+    await sendTelegramMessage(chatId, `🔙 <b>অর্ডার বাতিল করা হয়েছে।</b>\nআবার কিনতে চাইলে নিচের বাটনে চাপ দিন।`, {
+      reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+    });
+    return;
+  }
+
+  if (data === 'admin_menu_orders') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    userStates[chatId] = { step: 'idle' };
+    await sendAdminOrdersList(chatId);
+    return;
+  }
+
+  if (data.startsWith('admin_order_approve:')) {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    await approveOrder(chatId, data.replace('admin_order_approve:', ''));
+    return;
+  }
+
+  if (data.startsWith('admin_order_reject:')) {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    await rejectOrder(chatId, data.replace('admin_order_reject:', ''));
+    return;
+  }
+
   const isAdminChat = String(chatId).trim() === TELEGRAM_ADMIN_CHAT_ID;
 
   // Expired client: block all client control callbacks (admin unaffected).
@@ -3907,20 +4290,7 @@ async function handleCallbackQuery(cb: any) {
       await sendTelegramMessage(chatId, `❌ ক্লায়েন্ট বা প্যাকেজ খুঁজে পাওয়া যায়নি!`, { reply_markup: getAdminClientsListKeyboard() });
       return;
     }
-    // Extend from current expiry when still active; otherwise start from now.
-    const now = new Date();
-    const currentExpiry = client.packageExpiresAt ? new Date(client.packageExpiresAt) : null;
-    const base = currentExpiry && !Number.isNaN(currentExpiry.getTime()) && currentExpiry.getTime() > now.getTime()
-      ? currentExpiry
-      : now;
-    const fields = buildPackageFields(pkg, base);
-    updateClientData(client.id, c => {
-      c.packageId = fields.packageId;
-      c.packageName = fields.packageName;
-      c.packageStartedAt = now.toISOString();
-      c.packageExpiresAt = fields.packageExpiresAt;
-    });
-    const updated = getClientById(client.id) || client;
+    const updated = renewClientPackage(client, pkg);
     addLog('edit', 'Master Admin', `প্যাকেজ রিনিউ: ${updated.appName} (${pkg.name})`);
     await sendTelegramMessage(
       chatId,
