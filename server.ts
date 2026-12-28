@@ -41,6 +41,21 @@ import {
   selectReminderStage,
   applyReminderMarkers
 } from './src/reminders';
+import {
+  ReferralRecord,
+  REFERRAL_REFEREE_PERCENT,
+  REFERRAL_REWARD_PERCENT,
+  REFERRAL_REWARD_EXPIRY_DAYS,
+  generateReferralCode,
+  normalizeReferralCode,
+  parseReferralStart,
+  checkReferralEligibility,
+  createReferralRecord,
+  completeReferral,
+  chooseDiscount,
+  generateRewardCouponCode,
+  referralStats
+} from './src/referrals';
 
 dotenv.config();
 
@@ -83,6 +98,7 @@ const LOGS_FILE = path.join(DATA_DIR, 'logs.json');
 const CLIENTS_FILE = path.join(DATA_DIR, 'clients.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const COUPONS_FILE = path.join(DATA_DIR, 'coupons.json');
+const REFERRALS_FILE = path.join(DATA_DIR, 'referrals.json');
 const THEME_FILE = path.join(DATA_DIR, 'theme.json');
 
 export interface ProfileInfo {
@@ -485,6 +501,20 @@ async function pullFromFirebase() {
         }
       }
     }
+
+    // Pull referrals data from Firebase
+    const referralsRes = await fetch(`${baseUrl}/referrals.json`);
+    if (referralsRes.ok) {
+      const fbReferrals = await referralsRes.json();
+      if (fbReferrals && typeof fbReferrals === 'object') {
+        const referralList: ReferralRecord[] = Array.isArray(fbReferrals) ? fbReferrals : Object.values(fbReferrals);
+        const validReferrals = referralList.filter(r => r && r.id && r.refereeChatId);
+        if (validReferrals.length > 0) {
+          fs.writeFileSync(REFERRALS_FILE, JSON.stringify(validReferrals, null, 2), 'utf-8');
+          console.log(`✅ Successfully restored ${validReferrals.length} referrals from Firebase!`);
+        }
+      }
+    }
   } catch (err) {
     console.warn('⚠️ Could not pull from Firebase on startup:', err);
   }
@@ -618,6 +648,7 @@ function createNewClient(
   const name = appName.replace(/[-|•].*$/, '').trim() || 'My Bio';
   const newClient: ClientRecord = {
     id,
+    referralCode: generateReferralCode(id),
     chatId: String(chatId).trim(),
     appName: appName.trim(),
     shortName: (shortName.trim() || 'BIO DATA').toUpperCase(),
@@ -782,6 +813,119 @@ function couponDiscountLabel(coupon: Coupon): string {
 }
 
 // ==========================================
+// REFERRAL STORAGE (see src/referrals.ts)
+// Referee gets 10% off first purchase; on admin Approve the referrer
+// receives a one-time 20% coupon. One record per referee chat id.
+// ==========================================
+
+function getReferrals(): ReferralRecord[] {
+  try {
+    const data = JSON.parse(fs.readFileSync(REFERRALS_FILE, 'utf-8'));
+    const list: ReferralRecord[] = Array.isArray(data) ? data : Object.values(data);
+    return list.filter(r => r && r.id && r.refereeChatId);
+  } catch {
+    return [];
+  }
+}
+
+function saveReferrals(referrals: ReferralRecord[]): boolean {
+  try {
+    fs.writeFileSync(REFERRALS_FILE, JSON.stringify(referrals, null, 2), 'utf-8');
+    return true;
+  } catch (err) {
+    console.error('Error saving referrals:', err);
+    return false;
+  }
+}
+
+async function syncReferralToFirebase(referral: ReferralRecord) {
+  const cfg = getFirebaseConfig();
+  if (!cfg.url || !cfg.url.startsWith('http')) return;
+  const baseUrl = cfg.url.replace(/\/+$/, '');
+  try {
+    await fetch(`${baseUrl}/referrals/${referral.id}.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...referral, updatedAt: new Date().toISOString() })
+    });
+    console.log(`✅ Referral ${referral.id} (${referral.status}) synced to Firebase`);
+  } catch (err) {
+    console.error(`Firebase sync error for referral ${referral.id}:`, err);
+  }
+}
+
+function updateReferral(referral: ReferralRecord) {
+  const referrals = getReferrals();
+  const idx = referrals.findIndex(r => r.id === referral.id);
+  if (idx >= 0) referrals[idx] = referral; else referrals.push(referral);
+  saveReferrals(referrals);
+  syncReferralToFirebase(referral);
+}
+
+function getReferralByReferee(chatId: string): ReferralRecord | undefined {
+  const target = String(chatId).trim();
+  return getReferrals().find(r => String(r.refereeChatId).trim() === target);
+}
+
+/**
+ * The client's stable referral code, generating + persisting it on
+ * first use (collision-checked against other clients).
+ */
+function ensureClientReferralCode(client: ClientRecord): string {
+  if (client.referralCode) return normalizeReferralCode(client.referralCode);
+  const taken = new Set(getClients()
+    .filter(c => c.id !== client.id && c.referralCode)
+    .map(c => normalizeReferralCode(c.referralCode as string)));
+  let code = generateReferralCode(client.id);
+  let suffix = 2;
+  while (taken.has(code)) {
+    code = generateReferralCode(client.id) + suffix;
+    suffix++;
+  }
+  updateClientData(client.id, c => { c.referralCode = code; });
+  client.referralCode = code;
+  return code;
+}
+
+function getClientByReferralCode(code: string): ClientRecord | undefined {
+  const target = normalizeReferralCode(code);
+  return getClients().find(c => c.referralCode && normalizeReferralCode(c.referralCode) === target)
+    || getClients().find(c => !c.referralCode && generateReferralCode(c.id) === target);
+}
+
+/**
+ * Pending referral that can discount this buyer's first purchase, or
+ * undefined. Existing clients and self-referrals never qualify; the
+ * referrer client must still exist.
+ */
+function getEligibleReferral(chatId: string): ReferralRecord | undefined {
+  const record = getReferralByReferee(chatId);
+  if (!record || record.status !== 'pending') return undefined;
+  const check = checkReferralEligibility({
+    referrerChatId: record.referrerChatId,
+    refereeChatId: chatId,
+    refereeIsExistingClient: !!getClientByChatId(chatId),
+    existingRecord: record
+  });
+  if (!check.ok) return undefined;
+  if (!getClientById(record.referrerClientId)) return undefined;
+  return record;
+}
+
+/** Bot username for referral links; fetched lazily in webhook mode. */
+async function ensureBotUsername(): Promise<string> {
+  if (botState.botUsername) return botState.botUsername;
+  try {
+    const meRes = await telegramRequest('getMe', {});
+    if (meRes.ok && meRes.result?.username) {
+      botState.botUsername = meRes.result.username;
+      botState.botFirstName = meRes.result.first_name || botState.botFirstName;
+    }
+  } catch {}
+  return botState.botUsername;
+}
+
+// ==========================================
 // PACKAGE / EXPIRY HELPERS (definitions in src/packages.ts)
 // ==========================================
 
@@ -887,12 +1031,21 @@ async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerNam
     step: 'order_await_trxid',
     tempData: { packageId: pkg.id, buyerName, buyerUsername, appliedCoupon }
   };
-  const payable = appliedCoupon ? appliedCoupon.payableAmount : pkg.price;
-  const priceLines = appliedCoupon
-    ? `💰 মূল দাম: <s>${appliedCoupon.originalAmount}৳</s>\n`
+  // Referral 10% (first purchase) and a coupon never stack: bigger wins.
+  const referral = getEligibleReferral(chatId);
+  const chosen = chooseDiscount(pkg.price, appliedCoupon?.discountAmount ?? null, !!referral);
+  const payable = chosen.payableAmount;
+  let priceLines = `💰 পরিমাণ: <b>${pkg.price}৳</b>\n\n`;
+  if (chosen.source === 'referral' && referral) {
+    priceLines = `💰 মূল দাম: <s>${chosen.originalAmount}৳</s>\n`
+      + `🎁 রেফারেল ছাড় (${REFERRAL_REFEREE_PERCENT}%): <b>-${chosen.discountAmount}৳</b>\n`
+      + `💰 <b>পরিশোধ করতে হবে: ${payable}৳</b>\n\n`;
+  } else if (chosen.source === 'coupon' && appliedCoupon) {
+    priceLines = `💰 মূল দাম: <s>${appliedCoupon.originalAmount}৳</s>\n`
       + `🎟️ কুপন <code>${escapeHtml(appliedCoupon.code)}</code> — ছাড়: <b>-${appliedCoupon.discountAmount}৳</b>\n`
-      + `💰 <b>পরিশোধ করতে হবে: ${payable}৳</b>\n\n`
-    : `💰 পরিমাণ: <b>${pkg.price}৳</b>\n\n`;
+      + (referral ? `🎁 রেফারেল ছাড়ের চেয়ে কুপনের ছাড় বড়, তাই কুপনটাই প্রয়োগ হয়েছে (দুটি ছাড় একসাথে হয় না)।\n` : '')
+      + `💰 <b>পরিশোধ করতে হবে: ${payable}৳</b>\n\n`;
+  }
   const text = `💳 <b>পেমেন্ট করুন — ${pkg.name} (${pkg.durationLabel})</b>\n\n`
     + priceLines
     + `📱 <b>বিকাশ (Personal):</b> <code>${PAYMENT_NUMBER}</code> — <b>Send Money</b> করুন\n`
@@ -923,6 +1076,11 @@ async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerNam
   return text;
 }
 
+/** Payable amount for the current buy state (coupon vs referral, bigger wins). */
+function getStatePayable(chatId: string, pkg: PackageDef, appliedCoupon?: AppliedCoupon): number {
+  return chooseDiscount(pkg.price, appliedCoupon?.discountAmount ?? null, !!getEligibleReferral(chatId)).payableAmount;
+}
+
 /** Buyer tapped "✅ পেমেন্ট করেছি": focused next step, ask for the TrxID. */
 async function askForTrxId(chatId: string) {
   const state = userStates[chatId];
@@ -935,7 +1093,7 @@ async function askForTrxId(chatId: string) {
   }
   // Keep waiting for the TrxID text reply (direct reply also works).
   userStates[chatId] = { step: 'order_await_trxid', tempData: state.tempData };
-  const payable = state.tempData.appliedCoupon ? state.tempData.appliedCoupon.payableAmount : pkg.price;
+  const payable = getStatePayable(chatId, pkg, state.tempData.appliedCoupon);
   await sendTelegramMessage(chatId,
     `🧾 <b>ধন্যবাদ! এখন আপনার Transaction ID (TrxID) লিখে পাঠান।</b>\n\n`
     + `📦 প্যাকেজ: <b>${pkg.name}</b> — পরিশোধ: <b>${payable}৳</b>\n\n`
@@ -1028,6 +1186,15 @@ async function handleCouponCodeSubmission(chatId: string, text: string) {
     return;
   }
   const discount = calculateDiscount(pkg.price, check.coupon);
+  // Referral 10% vs coupon: never stack, bigger discount wins. If the
+  // referral wins, keep the coupon unused for a later purchase.
+  const chosen = chooseDiscount(pkg.price, discount.discountAmount, !!getEligibleReferral(chatId));
+  if (chosen.source === 'referral') {
+    await sendTelegramMessage(chatId,
+      `🎁 <b>আপনার রেফারেল ছাড় (${REFERRAL_REFEREE_PERCENT}%) এই কুপনের ছাড়ের চেয়ে বড়!</b>\n\nদুটি ছাড় একসাথে হয় না, তাই রেফারেল ছাড়টাই প্রয়োগ হচ্ছে। কুপন <code>${escapeHtml(check.coupon.code)}</code> পরের কেনার জন্য রেখে দিন।\n💰 পরিশোধ করতে হবে মাত্র <b>${chosen.payableAmount}৳</b>`);
+    await sendPaymentInstructions(chatId, pkg, state.tempData.buyerName, state.tempData.buyerUsername);
+    return;
+  }
   await sendTelegramMessage(chatId,
     `🎉 <b>কুপন প্রয়োগ হয়েছে!</b> <code>${escapeHtml(check.coupon.code)}</code> — ${couponDiscountLabel(check.coupon)}\n💰 ${discount.originalAmount}৳ থেকে ছাড় পেয়ে পরিশোধ করতে হবে মাত্র <b>${discount.payableAmount}৳</b>`);
   await sendPaymentInstructions(chatId, pkg, state.tempData.buyerName, state.tempData.buyerUsername, {
@@ -2165,6 +2332,7 @@ function getClientMainMenuKeyboard(client: ClientRecord) {
         { text: '🎨 লেআউট & থিম', callback_data: `cl_layout_theme_main:${client.id}` }
       ],
       [
+        { text: '🎁 রেফারেল', callback_data: `cl_referral:${client.id}` },
         { text: '🛒 প্যাকেজ কিনুন / রিনিউ করুন', callback_data: 'buy_package' }
       ]
     ]
@@ -2519,6 +2687,40 @@ async function sendClientMainMenu(chatId: string, client: ClientRecord) {
 
   await sendTelegramMessage(chatId, msg, { reply_markup: getClientMainMenuKeyboard(client) });
   return msg;
+}
+
+/** Client referral panel: own link, copy button, stats, earned coupons. */
+async function sendClientReferralMenu(chatId: string, client: ClientRecord) {
+  userStates[chatId] = { step: 'idle' };
+  const code = ensureClientReferralCode(client);
+  const username = await ensureBotUsername();
+  const link = username ? `https://t.me/${username}?start=ref_${code}` : '';
+  const stats = referralStats(getReferrals(), client.id);
+  const earned = stats.rewardCoupons.length > 0
+    ? stats.rewardCoupons.map(c => `<code>${escapeHtml(c)}</code>`).join(', ')
+    : 'এখনো পাননি';
+  const text = `🎁 <b>রেফারেল — বন্ধুকে আনুন, ছাড় পান!</b>\n\n`
+    + `আপনার রেফারেল লিংক দিয়ে বন্ধু প্রথম প্যাকেজ কিনলে:\n`
+    + `• 👥 বন্ধু পাবে <b>${REFERRAL_REFEREE_PERCENT}% ছাড়</b>\n`
+    + `• 🎟️ আপনি পাবেন <b>${REFERRAL_REWARD_PERCENT}% ছাড়ের একবারের কুপন</b> (মেয়াদ ${REFERRAL_REWARD_EXPIRY_DAYS} দিন)\n\n`
+    + (link
+      ? `🔗 <b>আপনার রেফারেল লিংক:</b>\n<code>${escapeHtml(link)}</code>\n\n`
+      : `🔗 <b>আপনার রেফারেল কোড:</b> <code>ref_${escapeHtml(code)}</code>\n\n`)
+    + `📊 <b>আপনার হিসাব:</b>\n`
+    + `• 👥 লিংক দিয়ে এসেছে: <b>${stats.arrived} জন</b>\n`
+    + `• 🛒 কিনেছে: <b>${stats.purchased} জন</b>\n`
+    + `• 🎟️ পাওয়া কুপন: ${earned}`;
+  const rows: any[] = [];
+  if (link) {
+    rows.push([{ text: '📋 রেফারেল লিংক কপি করুন', copy_text: { text: link } }]);
+    rows.push([{
+      text: '📤 বন্ধুকে পাঠান',
+      url: `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`আমার রেফারেল লিংকে ঢুকে প্রথম প্যাকেজে ${REFERRAL_REFEREE_PERCENT}% ছাড় পাও!`)}`
+    }]);
+  }
+  rows.push([{ text: '🔙 প্রধান মেন্যু', callback_data: `cl_menu_main:${client.id}` }]);
+  await sendTelegramMessage(chatId, text, { reply_markup: { inline_keyboard: rows } });
+  return text;
 }
 
 async function sendClientProfileMenu(chatId: string, client: ClientRecord) {
@@ -3181,7 +3383,7 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
   }
 
   const appliedCoupon: AppliedCoupon | undefined = state?.tempData?.appliedCoupon;
-  const payableAmount = appliedCoupon ? appliedCoupon.payableAmount : pkg.price;
+  const payableAmount = getStatePayable(chatId, pkg, appliedCoupon);
   const parsed = parsePaymentReply(text);
   if (!parsed) {
     const msg = `❌ <b>সঠিক TrxID পাওয়া যায়নি।</b>\n\n`
@@ -3201,24 +3403,42 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
 
   // Coupon may have expired / been used up / switched off since it was
   // applied. If so, do not create a discounted order: send fresh
-  // full-price instructions instead.
-  let couponFields: { couponCode?: string; originalAmount?: number; discountAmount?: number } = {};
+  // instructions (referral discount still applies if eligible).
+  // Referral 10% vs coupon never stack: bigger discount wins, but the
+  // referral is recorded on the order either way so the referrer is
+  // rewarded on Approve.
+  const referral = getEligibleReferral(chatId);
+  let couponFields: {
+    couponCode?: string; originalAmount?: number; discountAmount?: number;
+    referredByCode?: string; referredByChatId?: string; referralDiscountAmount?: number;
+  } = {};
   let finalAmount = pkg.price;
+  let couponDiscountAmount: number | null = null;
+  let validCouponCode: string | undefined;
   if (appliedCoupon) {
     const check = validateCoupon(getCouponByCode(appliedCoupon.code));
     if (!check.ok) {
       await sendTelegramMessage(chatId,
-        `⚠️ <b>দুঃখিত, কুপন <code>${escapeHtml(appliedCoupon.code)}</code> আর কাজ করছে না</b> (মেয়াদ/সীমা শেষ বা বন্ধ)।\n\nনিচে মূল দামে পেমেন্টের নির্দেশনা দেওয়া হলো। টাকা ইতিমধ্যে পাঠিয়ে থাকলে অ্যাডমিনের সাথে যোগাযোগ করুন।`);
+        `⚠️ <b>দুঃখিত, কুপন <code>${escapeHtml(appliedCoupon.code)}</code> আর কাজ করছে না</b> (মেয়াদ/সীমা শেষ বা বন্ধ)।\n\nনিচে নতুন পেমেন্টের নির্দেশনা দেওয়া হলো। টাকা ইতিমধ্যে পাঠিয়ে থাকলে অ্যাডমিনের সাথে যোগাযোগ করুন।`);
       await sendPaymentInstructions(chatId, pkg, state?.tempData?.buyerName || senderName, state?.tempData?.buyerUsername);
       return;
     }
-    const discount = calculateDiscount(pkg.price, check.coupon);
-    finalAmount = discount.payableAmount;
-    couponFields = {
-      couponCode: check.coupon.code,
-      originalAmount: discount.originalAmount,
-      discountAmount: discount.discountAmount
-    };
+    couponDiscountAmount = calculateDiscount(pkg.price, check.coupon).discountAmount;
+    validCouponCode = check.coupon.code;
+  }
+  const chosen = chooseDiscount(pkg.price, couponDiscountAmount, !!referral);
+  finalAmount = chosen.payableAmount;
+  if (chosen.discountAmount > 0) {
+    couponFields.originalAmount = chosen.originalAmount;
+    couponFields.discountAmount = chosen.discountAmount;
+  }
+  if (chosen.source === 'coupon' && validCouponCode) {
+    couponFields.couponCode = validCouponCode;
+  }
+  if (referral) {
+    couponFields.referredByCode = referral.referralCode;
+    couponFields.referredByChatId = referral.referrerChatId;
+    couponFields.referralDiscountAmount = chosen.source === 'referral' ? chosen.discountAmount : 0;
   }
 
   const orders = getOrders();
@@ -3243,6 +3463,7 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
   const confirmMsg = `✅ <b>আপনার অর্ডার পাওয়া গেছে!</b>\n\n`
     + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel}) — <b>${order.amount}৳</b>\n`
     + (order.couponCode ? `🎟️ কুপন: <code>${escapeHtml(order.couponCode)}</code> (মূল দাম ${order.originalAmount}৳, ছাড় -${order.discountAmount}৳)\n` : '')
+    + (order.referredByCode && order.referralDiscountAmount ? `🎁 রেফারেল ছাড় (${REFERRAL_REFEREE_PERCENT}%): মূল দাম ${order.originalAmount}৳, ছাড় -${order.referralDiscountAmount}৳\n` : '')
     + `🧾 TrxID: <code>${order.trxId}</code>\n\n`
     + `⏳ অ্যাডমিন পেমেন্ট যাচাই করে আপনার প্যাকেজ চালু করে দেবেন। চালু হলেই এই বটেই জানিয়ে দেওয়া হবে। ধন্যবাদ! 🙏`;
   await sendTelegramMessage(chatId, confirmMsg);
@@ -3253,6 +3474,7 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
     + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel})\n`
     + `💰 পরিমাণ: <b>${order.amount}৳</b>\n`
     + (order.couponCode ? `🎟️ কুপন: <code>${escapeHtml(order.couponCode)}</code> (মূল দাম ${order.originalAmount}৳, ছাড় -${order.discountAmount}৳, পরিশোধ ${order.amount}৳)\n` : '')
+    + (order.referredByCode ? `🎁 রেফারেল: কোড <code>${escapeHtml(order.referredByCode)}</code>${order.referralDiscountAmount ? ` (ছাড় -${order.referralDiscountAmount}৳)` : ' (কুপনের ছাড় বড় ছিল)'} — Approve করলে রেফারার ${REFERRAL_REWARD_PERCENT}% কুপন পাবেন\n` : '')
     + `🧾 TrxID: <code>${order.trxId}</code>\n`
     + (order.senderNumber ? `📱 প্রেরকের নম্বর: <code>${order.senderNumber}</code>\n` : '')
     + (order.duplicateTrxId ? `\n⚠️ <b>সতর্কতা:</b> এই TrxID আগের একটি অর্ডারেও ব্যবহার হয়েছে! ভালো করে যাচাই করুন।\n` : '')
@@ -3302,6 +3524,44 @@ async function approveOrder(chatId: string, orderId: string) {
       addLog('edit', 'Master Admin', `কুপন ব্যবহার: ${redeemed.code} (${redeemed.usedCount}${redeemed.maxUses ? `/${redeemed.maxUses}` : ''} বার)`);
     } else {
       addLog('edit', 'Master Admin', `কুপন ${order.couponCode} Approve-এর সময় আর বৈধ ছিল না, ব্যবহার গণনা হয়নি`);
+    }
+  }
+
+  // Referral reward: complete the referral once and issue the referrer
+  // a one-time 20% coupon. decideOrder above guarantees this runs at
+  // most once per order; completeReferral guards across orders.
+  if (order.referredByCode) {
+    const record = getReferralByReferee(order.buyerChatId);
+    if (record && record.status === 'pending') {
+      let rewardCode = generateRewardCouponCode(Math.random().toString(36).slice(2, 8));
+      while (getCouponByCode(rewardCode)) {
+        rewardCode = generateRewardCouponCode(Math.random().toString(36).slice(2, 8));
+      }
+      const completed = completeReferral(record, order.id, rewardCode);
+      if (completed) {
+        updateCoupon(createCoupon({
+          code: rewardCode,
+          type: 'percent',
+          value: REFERRAL_REWARD_PERCENT,
+          maxUses: 1,
+          expiryDays: REFERRAL_REWARD_EXPIRY_DAYS
+        }));
+        updateReferral(completed);
+        addLog('add', 'Master Admin', `রেফারেল সম্পন্ন: ${order.buyerName} (কোড ${record.referralCode}), রেফারারকে ${REFERRAL_REWARD_PERCENT}% কুপন ${rewardCode} দেওয়া হয়েছে`);
+        await sendTelegramMessage(record.referrerChatId,
+          `🎉 <b>অভিনন্দন! আপনার রেফারেলে একজন নতুন ক্লায়েন্ট প্যাকেজ কিনেছেন!</b>\n\n`
+          + `🎟️ আপনার পুরস্কার: <b>${REFERRAL_REWARD_PERCENT}% ছাড়ের কুপন</b>\n`
+          + `কোড: <code>${escapeHtml(rewardCode)}</code>\n\n`
+          + `পরের রিনিউ বা কেনার সময় কুপন কোডটি ব্যবহার করুন। কুপনটি একবারই ব্যবহার করা যাবে, মেয়াদ ${REFERRAL_REWARD_EXPIRY_DAYS} দিন। ধন্যবাদ! 🙏`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '📋 কুপন কোড কপি করুন', copy_text: { text: rewardCode } }],
+                [{ text: '🛒 প্যাকেজ কিনুন / রিনিউ করুন', callback_data: 'buy_package' }]
+              ]
+            }
+          }).catch(() => {});
+      }
     }
   }
 
@@ -3548,6 +3808,85 @@ async function handleCouponWizardMessage(chatId: string, trimmed: string): Promi
   return false;
 }
 
+/**
+ * "/start ref_<code>": record pending referral for a new buyer and
+ * welcome them with the 10% first-purchase discount. Returns true when
+ * the message was a referral start (handled here).
+ */
+async function handleReferralStart(chatId: string, code: string, senderName: string): Promise<boolean> {
+  const referrer = getClientByReferralCode(code);
+  const isAdmin = String(chatId).trim() === TELEGRAM_ADMIN_CHAT_ID;
+  if (!referrer) {
+    if (!isAdmin && !getClientByChatId(chatId)) {
+      await sendTelegramMessage(chatId,
+        `⚠️ <b>রেফারেল লিংকটি ঠিক নয়</b> (কোড <code>${escapeHtml(code)}</code> পাওয়া যায়নি)।\n\nতবুও আপনি প্যাকেজ কিনতে পারবেন — নিচের বাটনে চাপ দিন।`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: '📦 প্যাকেজ দেখুন', callback_data: 'show_packages' }],
+              [{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]
+            ]
+          }
+        });
+      return true;
+    }
+    return false;
+  }
+  // Make sure the referrer's code is persisted (legacy clients).
+  ensureClientReferralCode(referrer);
+
+  const existingRecord = getReferralByReferee(chatId);
+  const check = checkReferralEligibility({
+    referrerChatId: referrer.chatId,
+    refereeChatId: chatId,
+    refereeIsExistingClient: !!getClientByChatId(chatId) || isAdmin,
+    existingRecord
+  });
+  if (!check.ok) {
+    const reason = check.reason === 'self'
+      ? 'এটি আপনার নিজের রেফারেল লিংক — নিজেকে রেফার করা যায় না। বন্ধুদের পাঠান!'
+      : check.reason === 'already_completed'
+        ? 'আপনি আগেই রেফারেল ছাড়ে প্রথম প্যাকেজ কিনেছেন। রেফারেল ছাড় শুধু প্রথম কেনায় পাওয়া যায়।'
+        : 'রেফারেল ছাড় শুধু নতুন ক্লায়েন্টের প্রথম কেনায় পাওয়া যায়। আপনি ইতিমধ্যে আমাদের ক্লায়েন্ট!';
+    await sendTelegramMessage(chatId, `🎁 ${reason}`, {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '🛒 প্যাকেজ কিনুন / রিনিউ করুন', callback_data: 'buy_package' }]
+        ]
+      }
+    });
+    return true;
+  }
+
+  // First referrer wins: keep an existing pending record unchanged.
+  if (!existingRecord) {
+    updateReferral(createReferralRecord({
+      referrerClientId: referrer.id,
+      referrerChatId: referrer.chatId,
+      referralCode: code,
+      refereeChatId: chatId,
+      refereeName: senderName
+    }));
+    addLog('add', senderName, `রেফারেল লিংক দিয়ে এসেছেন (কোড ${code}, রেফারার ${referrer.appName})`);
+  }
+
+  await sendTelegramMessage(chatId,
+    `👋 আসসালামু আলাইকুম <b>${escapeHtml(senderName)}</b>!\n\n`
+    + `🎁 <b>অভিনন্দন!</b> আপনি <b>${escapeHtml(referrer.appName)}</b>-এর রেফারেল লিংক দিয়ে এসেছেন।\n\n`
+    + `আপনার <b>প্রথম প্যাকেজ কেনায় ${REFERRAL_REFEREE_PERCENT}% ছাড়</b> স্বয়ংক্রিয়ভাবে প্রয়োগ হবে — আলাদা কোনো কোড লাগবে না! 🎉\n\n`
+    + `এটি <b>বায়ো ডাটা ও সার্ভিস ম্যানেজার মাস্টার বট</b> 🤖 নিজের নাম ও লোগো দিয়ে প্রফেশনাল বায়ো ডাটা ওয়েবসাইট বানাতে নিচের বাটনে চাপ দিন:`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }],
+          [{ text: '📦 প্যাকেজ দেখুন', callback_data: 'show_packages' }],
+          [{ text: '💬 টেলিগ্রামে অ্যাডমিনকে মেসেজ দিন', url: 'https://t.me/djhakar007ff' }]
+        ]
+      }
+    });
+  return true;
+}
+
 // Handle User Message Text
 async function handleUserMessage(chatId: string, text: string, senderName: string = 'User') {
   try {
@@ -3584,6 +3923,14 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     }
     if (trimmed === '/buy' || trimmed === '/order') {
       return await sendBuyPackageMenu(chatId);
+    }
+    const referralCode = parseReferralStart(trimmed);
+    if (referralCode) {
+      if (await handleReferralStart(chatId, referralCode, senderName)) return;
+    }
+    if (trimmed === '/referral' && registeredClient && !isAdmin) {
+      if (isClientExpired(registeredClient)) return await sendClientExpiredMessage(chatId, registeredClient);
+      return await sendClientReferralMenu(chatId, registeredClient);
     }
 
     // If active user state is a client step, route to handleClientUserMessage
@@ -5109,6 +5456,7 @@ async function handleCallbackQuery(cb: any) {
       + `• 🌐 <b>সোশ্যাল লিংক:</b> ${client.socialLinks.length}টি\n`
       + `• 📱 <b>WhatsApp:</b> <code>${escapeHtml(client.contact.whatsappNumber)}</code>\n`
       + `${getClientPackageLine(client)}\n`
+      + `• 🎁 <b>রেফারেল:</b> কোড <code>${escapeHtml(client.referralCode || generateReferralCode(client.id))}</code> — এসেছে ${referralStats(getReferrals(), client.id).arrived} জন, কিনেছে ${referralStats(getReferrals(), client.id).purchased} জন\n`
       + `• 📅 <b>তৈরি:</b> ${new Date(client.createdAt).toLocaleDateString('bn-BD')}\n\n`
       + `<i>নিচের বাটন চেপে ৩টি ফাইল ডাউনলোড করুন অথবা ক্লায়েন্ট মুছুন:</i>`;
 
@@ -5257,6 +5605,16 @@ async function handleCallbackQuery(cb: any) {
     const client = getClientById(clientId);
     userStates[chatId] = { step: 'client_pwa_logo', tempData: { clientId: client?.id } };
     await sendTelegramMessage(chatId, `🖼️ <b>'${escapeHtml(client?.appName || '')}' এর জন্য নতুন লোগো ছবি সেন্ড করুন বা URL লিখুন:</b>`);
+    return;
+  }
+
+  // Client Referral Panel
+  if (data.startsWith('cl_referral:')) {
+    const clientId = data.split(':').slice(-1)[0];
+    const client = resolveClientForChat(chatId, clientId);
+    if (client) {
+      await sendClientReferralMenu(chatId, client);
+    }
     return;
   }
 

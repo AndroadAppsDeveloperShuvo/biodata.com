@@ -53,6 +53,9 @@ export interface ClientRecord {
   // Expiry reminder markers (see src/reminders.ts), keyed by
   // `${expiryDateDhaka}:${stage}` so each stage fires once per expiry.
   remindersSent?: Record<string, boolean>;
+  // Referral system (see src/referrals.ts): stable code for the
+  // client's https://t.me/<bot>?start=ref_<code> link.
+  referralCode?: string;
 }
 
 function escapeHtml(text: string): string {
