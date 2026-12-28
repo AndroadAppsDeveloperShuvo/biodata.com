@@ -897,12 +897,13 @@ async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerNam
     + priceLines
     + `📱 <b>বিকাশ (Personal):</b> <code>${PAYMENT_NUMBER}</code> — <b>Send Money</b> করুন\n`
     + `📱 <b>নগদ (Personal):</b> <code>${PAYMENT_NUMBER}</code> — <b>Send Money</b> করুন\n\n`
-    + `✅ টাকা পাঠানোর পর এই চ্যাটে আপনার <b>Transaction ID (TrxID)</b> লিখে পাঠান।\n`
+    + `✅ টাকা পাঠানোর পর নিচের <b>“পেমেন্ট করেছি”</b> বাটনে চাপ দিন, তারপর আপনার <b>Transaction ID (TrxID)</b> লিখে পাঠান।\n`
     + `চাইলে সাথে যে নম্বর থেকে টাকা পাঠিয়েছেন সেটাও লিখতে পারেন, যেমন:\n`
     + `<code>9HX7K2LM4P 01XXXXXXXXX</code>\n\n`
     + `⏳ TrxID পেলেই অ্যাডমিন যাচাই করে আপনার প্যাকেজ চালু করে দেবেন।\n`
     + `🔙 বাতিল করতে নিচের বাটন চাপুন অথবা /cancel লিখুন।`;
   const keyboard: any[] = [
+    [{ text: '✅ পেমেন্ট করেছি', callback_data: 'order_payment_done' }],
     [
       { text: '📋 বিকাশ নম্বর কপি করুন', copy_text: { text: PAYMENT_NUMBER } },
       { text: '📋 নগদ নম্বর কপি করুন', copy_text: { text: PAYMENT_NUMBER } }
@@ -920,6 +921,55 @@ async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerNam
     reply_markup: { inline_keyboard: keyboard }
   });
   return text;
+}
+
+/** Buyer tapped "✅ পেমেন্ট করেছি": focused next step, ask for the TrxID. */
+async function askForTrxId(chatId: string) {
+  const state = userStates[chatId];
+  const pkg = getPackageById(state?.tempData?.packageId);
+  if (!state || (state.step !== 'order_await_trxid' && state.step !== 'order_await_coupon') || !pkg) {
+    await sendTelegramMessage(chatId, `⚠️ অর্ডারের ধাপটি পাওয়া যায়নি। আবার “প্যাকেজ কিনুন” বাটন থেকে শুরু করুন।`, {
+      reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+    });
+    return;
+  }
+  // Keep waiting for the TrxID text reply (direct reply also works).
+  userStates[chatId] = { step: 'order_await_trxid', tempData: state.tempData };
+  const payable = state.tempData.appliedCoupon ? state.tempData.appliedCoupon.payableAmount : pkg.price;
+  await sendTelegramMessage(chatId,
+    `🧾 <b>ধন্যবাদ! এখন আপনার Transaction ID (TrxID) লিখে পাঠান।</b>\n\n`
+    + `📦 প্যাকেজ: <b>${pkg.name}</b> — পরিশোধ: <b>${payable}৳</b>\n\n`
+    + `টাকা পাঠানোর পর বিকাশ/নগদ থেকে আসা মেসেজে <b>TrxID</b> থাকে। সেটি এই চ্যাটে লিখে পাঠান, যেমন:\n`
+    + `<code>9HX7K2LM4P</code>\n\n`
+    + `চাইলে সাথে যে নম্বর থেকে টাকা পাঠিয়েছেন সেটাও লিখতে পারেন (ঐচ্ছিক), যেমন:\n`
+    + `<code>9HX7K2LM4P 01XXXXXXXXX</code>\n\n`
+    + `⏳ TrxID পেলেই অ্যাডমিন যাচাই করে আপনার প্যাকেজ চালু করে দেবেন।`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '❓ TrxID কোথায় পাবো?', callback_data: 'order_trxid_help' }],
+          [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
+        ]
+      }
+    });
+}
+
+/** Buyer tapped "❓ TrxID কোথায় পাবো?": explain, then ask again. */
+async function explainTrxId(chatId: string) {
+  const state = userStates[chatId];
+  if (!state || (state.step !== 'order_await_trxid' && state.step !== 'order_await_coupon') || !state.tempData?.packageId) {
+    await sendTelegramMessage(chatId, `⚠️ অর্ডারের ধাপটি পাওয়া যায়নি। আবার “প্যাকেজ কিনুন” বাটন থেকে শুরু করুন।`, {
+      reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+    });
+    return;
+  }
+  await sendTelegramMessage(chatId,
+    `❓ <b>TrxID কোথায় পাবেন?</b>\n\n`
+    + `📱 <b>বিকাশ অ্যাপে:</b> Send Money করার পর সফল পেমেন্টের স্ক্রিনে এবং অ্যাপের <b>লেনদেনের ইতিহাসে (Transaction History)</b> ওই পেমেন্টে চাপ দিলে <b>Transaction ID</b> দেখা যাবে।\n\n`
+    + `📱 <b>নগদ অ্যাপে:</b> একইভাবে সফল পেমেন্টের বিবরণে বা লেনদেনের ইতিহাসে <b>Transaction ID</b> পাবেন।\n\n`
+    + `✉️ <b>SMS-এ:</b> টাকা পাঠানোর পর বিকাশ/নগদ থেকে আসা নিশ্চিতকরণ SMS-এর মধ্যেও <b>TrxID</b> লেখা থাকে।\n\n`
+    + `সেটি কপি করে এই চ্যাটে পাঠিয়ে দিন।`);
+  await askForTrxId(chatId);
 }
 
 /** Buyer tapped "কুপন কোড আছে?": ask for the code. */
@@ -3139,7 +3189,12 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
       + `চাইলে সাথে আপনার নম্বরটাও লিখতে পারেন।\n\n`
       + `🔙 বাতিল করতে /cancel লিখুন।`;
     await sendTelegramMessage(chatId, msg, {
-      reply_markup: { inline_keyboard: [[{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]] }
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '❓ TrxID কোথায় পাবো?', callback_data: 'order_trxid_help' }],
+          [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
+        ]
+      }
     });
     return msg;
   }
@@ -4743,6 +4798,16 @@ async function handleCallbackQuery(cb: any) {
     }
     const fromName = [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(' ') || 'User';
     await sendPaymentInstructions(chatId, pkg, fromName, cb.from?.username || undefined);
+    return;
+  }
+
+  if (data === 'order_payment_done') {
+    await askForTrxId(chatId);
+    return;
+  }
+
+  if (data === 'order_trxid_help') {
+    await explainTrxId(chatId);
     return;
   }
 
