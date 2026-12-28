@@ -990,7 +990,7 @@ export const MAIN_INDEX_TEMPLATE = `<!DOCTYPE html>
         <div class="flex items-center justify-between mb-3">
           <div class="flex items-center gap-2">
             <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
-            <h2 class="text-sm font-bold uppercase tracking-wider text-white">সাভিস ও টুলস সমূহ</h2>
+            <h2 class="text-sm font-bold uppercase tracking-wider text-white">সার্ভিস ও টুলস সমূহ</h2>
           </div>
           <span id="servicesCountBadge" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-cyan-400 font-bold">লাইভ</span>
         </div>
@@ -1096,7 +1096,7 @@ export const MAIN_INDEX_TEMPLATE = `<!DOCTYPE html>
             <span class="text-[10px] font-mono opacity-80">Social</span>
           </button>
           <button type="button" data-tab="services" class="pwa-drawer-nav-item w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-semibold text-xs transition-all bg-slate-900/80 text-slate-200 hover:bg-slate-800 hover:text-cyan-400">
-            <span class="flex items-center gap-2">🛠️ সাভিস & টুলস</span>
+            <span class="flex items-center gap-2">🛠️ সার্ভিস & টুলস</span>
             <span class="text-[10px] font-mono opacity-80">Services</span>
           </button>
           <button type="button" data-tab="contact" class="pwa-drawer-nav-item w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-semibold text-xs transition-all bg-slate-900/80 text-slate-200 hover:bg-slate-800 hover:text-cyan-400">
@@ -1471,7 +1471,7 @@ export const MAIN_INDEX_TEMPLATE = `<!DOCTYPE html>
       var searchCount = document.getElementById('toolSearchCount');
       if (searchCount) searchCount.textContent = toBengaliNumber(list.length) + 'টি টুলের মধ্যে ' + toBengaliNumber(visible.length) + 'টি দেখানো হচ্ছে';
       var countBadge = document.getElementById('servicesCountBadge');
-      if (countBadge) countBadge.textContent = list.length + 'টি সাভিস';
+      if (countBadge) countBadge.textContent = list.length + 'টি সার্ভিস';
     }
 
     function renderContact(c) {

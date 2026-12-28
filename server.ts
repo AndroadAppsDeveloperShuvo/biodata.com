@@ -195,7 +195,7 @@ const DEFAULT_SERVICES: HighlightService[] = [
   },
   {
     id: "h_1789445255378vlf",
-    title: "BULK SMS BOOMBER",
+    title: "Bulk SMS",
     subtitle: "ফটো ও মেমোরিজ",
     imageUrl: "https://play-lh.googleusercontent.com/6F2FN7E9Hg841bZaqe1Vp4V9i4N0ZoQfbR9M9y3bJtx9tToET2PRh4UnOnSwn1oRVTxYymcMLFlqSI3RA5Hq9-g",
     linkUrl: "https://androadappsdevelopershuvo.github.io/sms/boomber.html",
@@ -203,7 +203,7 @@ const DEFAULT_SERVICES: HighlightService[] = [
   },
   {
     id: "h_17894456687618f0",
-    title: "Drot Mail Generator",
+    title: "Dot Mail Generator",
     subtitle: "ফটো ও মেমোরিজ",
     imageUrl: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRgzCRDn58t2rmiiZR0ILPQOZWMA3EXVE8L6B7DM3BuAA&s=10",
     linkUrl: "https://androadappsdevelopershuvo.github.io/Drot/mail.html",
@@ -219,7 +219,7 @@ const DEFAULT_SERVICES: HighlightService[] = [
   },
   {
     id: "h_1791802569270e74",
-    title: "Html Code Runner",
+    title: "HTML Code Runner",
     subtitle: "ফটো ও মেমোরিজ",
     imageUrl: "https://i.ytimg.com/vi/QHKzyKASMck/sddefault.jpg",
     linkUrl: "https://htmlcode-psi.vercel.app/",
@@ -254,10 +254,10 @@ const DEFAULT_SOCIAL: SocialLink[] = [
   {
     id: "s_yt",
     platform: "youtube",
-    title: "Youtube Channel",
+    title: "YouTube Channel",
     url: "https://youtube.com/@lovewithsong",
     username: "@lovewithsong",
-    subtitle: "ডেভোলপার এর চ্যানেল সাবস্ক্রাইব করুন",
+    subtitle: "ডেভেলপার এর চ্যানেল সাবস্ক্রাইব করুন",
     buttonText: "সাবস্ক্রাইব",
     isFeatured: true,
     enabled: true
@@ -279,7 +279,7 @@ const DEFAULT_SOCIAL: SocialLink[] = [
     title: "X (Twitter) Profile",
     url: "https://x.com/XSHUVOxxx",
     username: "@XSHUVOxxx",
-    subtitle: "ডেভোলপার 乂 আইডি ফলো করুন",
+    subtitle: "ডেভেলপার 乂 আইডি ফলো করুন",
     buttonText: "ফলো করুন",
     enabled: true,
     isFeatured: false
@@ -1609,12 +1609,12 @@ function getServicesMenuKeyboard() {
   return {
     inline_keyboard: [
       [
-        { text: '📋 সাভিস তালিকা (/list)', callback_data: 'cmd_list' },
-        { text: '➕ নতুন সাভিস যোগ (/add)', callback_data: 'cmd_add' }
+        { text: '📋 সার্ভিস তালিকা (/list)', callback_data: 'cmd_list' },
+        { text: '➕ নতুন সার্ভিস যোগ (/add)', callback_data: 'cmd_add' }
       ],
       [
-        { text: '✏️ সাভিস এডিট (/edit)', callback_data: 'cmd_edit' },
-        { text: '🗑️ সাভিস ডিলিট (/delete)', callback_data: 'cmd_delete' }
+        { text: '✏️ সার্ভিস এডিট (/edit)', callback_data: 'cmd_edit' },
+        { text: '🗑️ সার্ভিস ডিলিট (/delete)', callback_data: 'cmd_delete' }
       ],
       [
         { text: '🔙 প্রধান মেন্যু', callback_data: 'cmd_menu' }
@@ -1908,7 +1908,7 @@ function getClientMainMenuKeyboard(client: ClientRecord) {
         { text: '📞 সরাসরি যোগাযোগ', callback_data: `cl_contact:${client.id}` }
       ],
       [
-        { text: `🛠️ সাভিস সমূহ (${servicesCount}টি)`, callback_data: `cl_services:${client.id}` },
+        { text: `🛠️ সার্ভিস সমূহ (${servicesCount}টি)`, callback_data: `cl_services:${client.id}` },
         { text: '📋 সম্পূর্ণ বায়ো প্রিভিউ', callback_data: `cl_preview:${client.id}` }
       ],
       [
@@ -2107,7 +2107,7 @@ function getClientServicesMenuKeyboard(client: ClientRecord) {
     ]);
   });
   rows.push([
-    { text: '➕ নতুন সাভিস যোগ করুন', callback_data: `cl_srv_add:${client.id}` }
+    { text: '➕ নতুন সার্ভিস যোগ করুন', callback_data: `cl_srv_add:${client.id}` }
   ]);
   rows.push([
     { text: '🔙 প্রধান মেন্যু', callback_data: `cl_menu_main:${client.id}` }
@@ -2259,7 +2259,7 @@ async function sendClientMainMenu(chatId: string, client: ClientRecord) {
     + `📊 <b>বর্তমান অবস্থা:</b>\n`
     + `• 👤 নাম: <b>${escapeHtml(client.profile.name)}</b> (<code>${escapeHtml(client.profile.handle)}</code>)\n`
     + `• 💻 পদবী: ${escapeHtml(client.profile.title)}\n`
-    + `• 🛠️ মোট সাভিস: <b>${client.services.length}</b> টি লাইভ\n`
+    + `• 🛠️ মোট সার্ভিস: <b>${client.services.length}</b> টি লাইভ\n`
     + `• 🌐 সোশ্যাল লিংক: <b>${client.socialLinks.length}</b> টি সক্রিয়\n`
     + `• 🏷️ ব্যাজ: <b>${client.badges.length}</b> টি\n`
     + `• 🎨 বর্তমান লেআউট: <b>${layoutDesc}</b>\n`
@@ -2292,11 +2292,11 @@ async function sendClientBadgesMenu(chatId: string, client: ClientRecord) {
 
 async function sendClientServicesMenu(chatId: string, client: ClientRecord) {
   userStates[chatId] = { step: 'idle' };
-  let text = `🛠️ <b>সাভিস ও টুলস ম্যানেজমেন্ট:</b>\nমোট সাভিস: <b>${client.services.length}</b>টি লাইভ\n\n`;
+  let text = `🛠️ <b>সার্ভিস ও টুলস ম্যানেজমেন্ট:</b>\nমোট সার্ভিস: <b>${client.services.length}</b>টি লাইভ\n\n`;
   client.services.forEach((s, idx) => {
     text += `<b>${idx + 1}.</b> <a href="${escapeHtml(s.linkUrl)}">${escapeHtml(s.title)}</a>\n🏷️ <i>${escapeHtml(s.subtitle)}</i>\n\n`;
   });
-  text += `<i>নতুন সাভিস যোগ করতে বা কোনোটি মুছতে নির্বাচন করুন:</i>`;
+  text += `<i>নতুন সার্ভিস যোগ করতে বা কোনোটি মুছতে নির্বাচন করুন:</i>`;
   await sendTelegramMessage(chatId, text, { reply_markup: getClientServicesMenuKeyboard(client) });
   return text;
 }
@@ -2398,7 +2398,7 @@ async function sendClientFullSummary(chatId: string, client: ClientRecord) {
   text += `• WhatsApp: <code>${escapeHtml(client.contact.whatsappNumber)}</code>\n`;
   text += `• Email: <code>${escapeHtml(client.contact.email)}</code>\n`;
 
-  text += `\n🛠️ <b>মোট সাভিস:</b> ${client.services.length} টি লাইভ\n`;
+  text += `\n🛠️ <b>মোট সার্ভিস:</b> ${client.services.length} টি লাইভ\n`;
   text += `${getClientPackageLine(client)}\n`;
   await sendTelegramMessage(chatId, text, { reply_markup: getClientMainMenuKeyboard(client) });
 }
@@ -2420,7 +2420,7 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
       + `📊 <b>বর্তমান অবস্থা:</b>\n`
       + `• 👤 নাম: <b>${escapeHtml(client.profile.name)}</b> (<code>${escapeHtml(client.profile.handle)}</code>)\n`
       + `• 💻 পদবী: ${escapeHtml(client.profile.title)}\n`
-      + `• 🛠️ মোট সাভিস: <b>${client.services.length}</b> টি লাইভ\n`
+      + `• 🛠️ মোট সার্ভিস: <b>${client.services.length}</b> টি লাইভ\n`
       + `• 🌐 সোশ্যাল লিংক: <b>${client.socialLinks.length}</b> টি সক্রিয়\n`
       + `• 🏷️ ব্যাজ: <b>${client.badges.length}</b> টি\n`
       + `• 📱 WhatsApp: <code>${escapeHtml(client.contact.whatsappNumber)}</code>\n`
@@ -2449,7 +2449,7 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
     if (trimmed === '/badges' || trimmed === '/badge' || trimmed.includes('ব্যাজ') || trimmed.toLowerCase().includes('badge')) {
       return await sendClientBadgesMenu(chatId, client);
     }
-    if (trimmed === '/services' || trimmed === '/service' || trimmed.includes('সার্ভিস') || trimmed.includes('সাভিস') || trimmed.toLowerCase().includes('service')) {
+    if (trimmed === '/services' || trimmed === '/service' || trimmed.includes('সার্ভিস') || trimmed.includes('সার্ভিস') || trimmed.toLowerCase().includes('service')) {
       return await sendClientServicesMenu(chatId, client);
     }
     if (trimmed === '/social' || trimmed.includes('সোশ্যাল') || trimmed.toLowerCase().includes('social')) {
@@ -2660,7 +2660,7 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
     state.tempData = { ...state.tempData, subtitle: trimmed || 'ফটো ও মেমোরিজ' };
     state.step = 'client_srv_image';
     userStates[chatId] = state;
-    const msg = `🖼️ <b>ধাপ ৩/৪: সাভিসের ছবির লিংক বা সরাসরি ফটো সেন্ড করুন:</b>`;
+    const msg = `🖼️ <b>ধাপ ৩/৪: সার্ভিসের ছবির লিংক বা সরাসরি ফটো সেন্ড করুন:</b>`;
     await sendTelegramMessage(chatId, msg);
     return msg;
   }
@@ -2669,7 +2669,7 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
     state.tempData = { ...state.tempData, imageUrl: trimmed };
     state.step = 'client_srv_link';
     userStates[chatId] = state;
-    const msg = `🔗 <b>ধাপ ৪/৪: ক্লিক লিংক (Target URL):</b>\n\nসাভিসটিতে ক্লিক করলে কোন লিংকে যাবে?`;
+    const msg = `🔗 <b>ধাপ ৪/৪: ক্লিক লিংক (Target URL):</b>\n\nসার্ভিসটিতে ক্লিক করলে কোন লিংকে যাবে?`;
     await sendTelegramMessage(chatId, msg);
     return msg;
   }
@@ -2687,7 +2687,7 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
     updateClientData(activeClient.id, c => { c.services.push(newSrv); });
     userStates[chatId] = { step: 'idle' };
     const updated = getClientById(activeClient.id) || activeClient;
-    const reply = `🎉 <b>নতুন সাভিস সফলভাবে যুক্ত হয়েছে!</b>\n\n📌 <b>নাম:</b> ${escapeHtml(newSrv.title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(newSrv.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(newSrv.linkUrl)}\n\n<i>আপনার ওয়েবসাইটে লাইভ যুক্ত হয়েছে! (মোট: ${updated.services.length}টি)</i>`;
+    const reply = `🎉 <b>নতুন সার্ভিস সফলভাবে যুক্ত হয়েছে!</b>\n\n📌 <b>নাম:</b> ${escapeHtml(newSrv.title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(newSrv.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(newSrv.linkUrl)}\n\n<i>আপনার ওয়েবসাইটে লাইভ যুক্ত হয়েছে! (মোট: ${updated.services.length}টি)</i>`;
     await sendTelegramMessage(chatId, reply, { reply_markup: getClientServicesMenuKeyboard(updated) });
     return reply;
   }
@@ -2706,7 +2706,7 @@ async function handleClientUserMessage(chatId: string, text: string, senderName:
     });
     userStates[chatId] = { step: 'idle' };
     const updated = getClientById(activeClient.id) || activeClient;
-    const reply = `✅ <b>সাভিস তথ্য সফলভাবে আপডেট হয়েছে!</b>`;
+    const reply = `✅ <b>সার্ভিস তথ্য সফলভাবে আপডেট হয়েছে!</b>`;
     await sendTelegramMessage(chatId, reply, { reply_markup: getClientServicesMenuKeyboard(updated) });
     return reply;
   }
@@ -3316,7 +3316,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
       + `• 👥 মোট ক্লায়েন্ট: <b>${clients.length}</b> জন\n`
       + `• 👤 আপনার নাম: <b>${escapeHtml(profile.name)}</b> (<code>${escapeHtml(profile.handle)}</code>)\n`
       + `• 💻 পদবী: ${escapeHtml(profile.title)}\n`
-      + `• 🛠️ আপনার নিজস্ব সাভিস: <b>${services.length}</b> টি লাইভ\n`
+      + `• 🛠️ আপনার নিজস্ব সার্ভিস: <b>${services.length}</b> টি লাইভ\n`
       + `• 🌐 সোশ্যাল লিংক: <b>${social.length}</b> টি সক্রিয়\n`
       + `• 🏷️ ব্যাজ: <b>${badges.length}</b> টি\n`
       + `• 📱 WhatsApp: <code>${escapeHtml(contact.whatsappNumber)}</code>\n`
@@ -3372,7 +3372,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     if (rawUrl.startsWith('http')) {
       saveFirebaseConfig(rawUrl);
       addLog('edit', senderName, `Firebase URL যুক্ত করা হয়েছে: ${rawUrl}`);
-      const reply = `🎉 <b>Firebase Realtime Database সফলভাবে যুক্ত হয়েছে!</b> ✅\n\n🔗 <b>URL:</b> <code>${escapeHtml(rawUrl)}</code>\n\nসমস্ত সাভিস, প্রোফাইল ও সোশ্যাল লিঙ্ক স্বয়ংক্রিয়ভাবে ফায়ারবেসে সিঙ্ক হয়ে গেছে। এখন GitHub Pages-এর সাথে 24/7 লাইভ আপডেট কাজ করবে! 🚀`;
+      const reply = `🎉 <b>Firebase Realtime Database সফলভাবে যুক্ত হয়েছে!</b> ✅\n\n🔗 <b>URL:</b> <code>${escapeHtml(rawUrl)}</code>\n\nসমস্ত সার্ভিস, প্রোফাইল ও সোশ্যাল লিঙ্ক স্বয়ংক্রিয়ভাবে ফায়ারবেসে সিঙ্ক হয়ে গেছে। এখন GitHub Pages-এর সাথে 24/7 লাইভ আপডেট কাজ করবে! 🚀`;
       await sendTelegramMessage(chatId, reply, { reply_markup: getMainMenuKeyboard() });
       return reply;
     } else {
@@ -3753,7 +3753,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
   // Quick Command: /services
   if (trimmed === '/services' || trimmed === '/service') {
     userStates[chatId] = { step: 'idle' };
-    const msg = `🛠️ <b>সাভিস ম্যানেজমেন্ট</b>\n\nআপনার হাইলাইটস ও মোমেন্টসের সাভিস কার্ডসমূহ পরিচালনা করতে নির্বাচন করুন:`;
+    const msg = `🛠️ <b>সার্ভিস ম্যানেজমেন্ট</b>\n\nআপনার হাইলাইটস ও মোমেন্টসের সার্ভিস কার্ডসমূহ পরিচালনা করতে নির্বাচন করুন:`;
     await sendTelegramMessage(chatId, msg, { reply_markup: getServicesMenuKeyboard() });
     return msg;
   }
@@ -3765,7 +3765,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
 
   if (trimmed === '/add') {
     userStates[chatId] = { step: 'add_title', tempData: {} };
-    const msg = `➕ <b>নতুন সাভিস যোগ করুন (ধাপ ১/৪)</b>\n\n📌 অনুগ্রহ করে সাভিসের নাম (Title) লিখুন:`;
+    const msg = `➕ <b>নতুন সার্ভিস যোগ করুন (ধাপ ১/৪)</b>\n\n📌 অনুগ্রহ করে সার্ভিসের নাম (Title) লিখুন:`;
     await sendTelegramMessage(chatId, msg, {
       reply_markup: { inline_keyboard: [[{ text: '❌ বাতিল', callback_data: 'cmd_menu' }]] }
     });
@@ -3792,9 +3792,9 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
       };
       services.push(newService);
       saveServices(services);
-      addLog('add', senderName, `সরাসরি কমান্ডে সাভিস যোগ: ${title} (ক্রমিক: ${services.length})`, title);
+      addLog('add', senderName, `সরাসরি কমান্ডে সার্ভিস যোগ: ${title} (ক্রমিক: ${services.length})`, title);
 
-      const reply = `✅ <b>সাভিস সফলভাবে যোগ করা হয়েছে!</b>\n\n🔢 <b>ক্রমিক নং:</b> #${services.length} (১২ এর পর ${services.length} নং)\n📌 <b>নাম:</b> ${escapeHtml(title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(linkUrl)}`;
+      const reply = `✅ <b>সার্ভিস সফলভাবে যোগ করা হয়েছে!</b>\n\n🔢 <b>ক্রমিক নং:</b> #${services.length} (১২ এর পর ${services.length} নং)\n📌 <b>নাম:</b> ${escapeHtml(title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(linkUrl)}`;
       await sendTelegramMessage(chatId, reply, { reply_markup: getServicesMenuKeyboard() });
       return reply;
     }
@@ -3985,7 +3985,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     state.tempData = { ...state.tempData, subtitle: trimmed || 'ফটো ও মেমোরিজ' };
     state.step = 'add_image';
     userStates[chatId] = state;
-    const msg = `🖼️ <b>ধাপ ৩/৪: সাভিসের ছবির সরাসরি লিংক (Image URL)</b>:\n\nছবির ওয়েব লিংক লিখে পাঠান অথবা ফটো হিসেবে সেন্ড করুন:`;
+    const msg = `🖼️ <b>ধাপ ৩/৪: সার্ভিসের ছবির সরাসরি লিংক (Image URL)</b>:\n\nছবির ওয়েব লিংক লিখে পাঠান অথবা ফটো হিসেবে সেন্ড করুন:`;
     await sendTelegramMessage(chatId, msg);
     return msg;
   }
@@ -3995,7 +3995,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     state.tempData = { ...state.tempData, imageUrl: trimmed };
     state.step = 'add_link';
     userStates[chatId] = state;
-    const msg = `🔗 <b>ধাপ ৪/৪: ক্লিক লিংক (Target URL)</b>:\n\nসাভিস কার্ডটিতে ক্লিক করলে কোন ঠিকানায় নিয়ে যাবে?`;
+    const msg = `🔗 <b>ধাপ ৪/৪: ক্লিক লিংক (Target URL)</b>:\n\nসার্ভিস কার্ডটিতে ক্লিক করলে কোন ঠিকানায় নিয়ে যাবে?`;
     await sendTelegramMessage(chatId, msg);
     return msg;
   }
@@ -4014,10 +4014,10 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     };
     services.push(newService);
     saveServices(services);
-    addLog('add', senderName, `নতুন সাভিস যোগ: ${newService.title} (ক্রমিক: ${services.length})`, newService.title);
+    addLog('add', senderName, `নতুন সার্ভিস যোগ: ${newService.title} (ক্রমিক: ${services.length})`, newService.title);
     userStates[chatId] = { step: 'idle' };
 
-    const msg = `🎉 <b>সাভিস সফলভাবে যুক্ত হয়েছে!</b>\n\n🔢 <b>ক্রমিক নং:</b> #${services.length} (১২ এর পর ${services.length} নং সাভিস)\n📌 <b>নাম:</b> ${escapeHtml(newService.title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(newService.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(newService.linkUrl)}\n\n<i>ওয়েবসাইটে ক্রমিক অনুসারে সর্বশেষে লাইভ যুক্ত হয়ে গেছে!</i>`;
+    const msg = `🎉 <b>সার্ভিস সফলভাবে যুক্ত হয়েছে!</b>\n\n🔢 <b>ক্রমিক নং:</b> #${services.length} (১২ এর পর ${services.length} নং সার্ভিস)\n📌 <b>নাম:</b> ${escapeHtml(newService.title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(newService.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(newService.linkUrl)}\n\n<i>ওয়েবসাইটে ক্রমিক অনুসারে সর্বশেষে লাইভ যুক্ত হয়ে গেছে!</i>`;
     await sendTelegramMessage(chatId, msg, { reply_markup: getServicesMenuKeyboard() });
     return msg;
   }
@@ -4036,10 +4036,10 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
       else if (field === 'imageUrl') service.imageUrl = trimmed;
 
       saveServices(services);
-      addLog('edit', senderName, `সাভিস আপডেট: ${service.title} (${field})`, service.title);
+      addLog('edit', senderName, `সার্ভিস আপডেট: ${service.title} (${field})`, service.title);
       userStates[chatId] = { step: 'idle' };
 
-      const msg = `✅ <b>সাভিস সফলভাবে আপডেট হয়েছে!</b>\n\n📌 <b>নাম:</b> ${escapeHtml(service.title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(service.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(service.linkUrl)}`;
+      const msg = `✅ <b>সার্ভিস সফলভাবে আপডেট হয়েছে!</b>\n\n📌 <b>নাম:</b> ${escapeHtml(service.title)}\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(service.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(service.linkUrl)}`;
       await sendTelegramMessage(chatId, msg, { reply_markup: getServicesMenuKeyboard() });
       return msg;
     }
@@ -4196,7 +4196,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
 // Commands
 async function handleListCommand(chatId: string) {
   const services = getServices();
-  let text = `📋 <b>আপনার মোট ${services.length}টি সাভিসের তালিকা:</b>\n\n`;
+  let text = `📋 <b>আপনার মোট ${services.length}টি সার্ভিসের তালিকা:</b>\n\n`;
   services.forEach((s, idx) => {
     text += `<b>${idx + 1}.</b> <a href="${escapeHtml(s.linkUrl)}">${escapeHtml(s.title)}</a>\n🏷️ <i>${escapeHtml(s.subtitle)}</i>\n\n`;
   });
@@ -4209,9 +4209,9 @@ async function handleEditCommand(chatId: string) {
   const buttons = services.slice(0, 50).map((s, idx) => [
     { text: `${idx + 1}. ✏️ ${s.title.substring(0, 24)}`, callback_data: `srv_edit:${s.id}` }
   ]);
-  buttons.push([{ text: '🔙 সাভিস মেন্যু', callback_data: 'menu_services' }]);
+  buttons.push([{ text: '🔙 সার্ভিস মেন্যু', callback_data: 'menu_services' }]);
 
-  const msg = `✏️ <b>কোন সাভিসটি এডিট করতে চান নির্বাচন করুন:</b>`;
+  const msg = `✏️ <b>কোন সার্ভিসটি এডিট করতে চান নির্বাচন করুন:</b>`;
   await sendTelegramMessage(chatId, msg, { reply_markup: { inline_keyboard: buttons } });
   return msg;
 }
@@ -4221,9 +4221,9 @@ async function handleDeleteCommand(chatId: string) {
   const buttons = services.slice(0, 50).map((s, idx) => [
     { text: `${idx + 1}. 🗑️ ${s.title.substring(0, 24)}`, callback_data: `srv_del:${s.id}` }
   ]);
-  buttons.push([{ text: '🔙 সাভিস মেন্যু', callback_data: 'menu_services' }]);
+  buttons.push([{ text: '🔙 সার্ভিস মেন্যু', callback_data: 'menu_services' }]);
 
-  const msg = `🗑️ <b>কোন সাভিসটি ডিলিট করতে চান নির্বাচন করুন:</b>`;
+  const msg = `🗑️ <b>কোন সার্ভিসটি ডিলিট করতে চান নির্বাচন করুন:</b>`;
   await sendTelegramMessage(chatId, msg, { reply_markup: { inline_keyboard: buttons } });
   return msg;
 }
@@ -4260,7 +4260,7 @@ async function sendFullSummary(chatId: string) {
   text += `• Email: <code>${escapeHtml(contact.email)}</code>\n`;
   text += `• Note: "${escapeHtml(contact.customNote)}"\n`;
 
-  text += `\n🛠️ <b>মোট সাভিস:</b> ${services.length} টি লাইভ\n`;
+  text += `\n🛠️ <b>মোট সার্ভিস:</b> ${services.length} টি লাইভ\n`;
   text += `🔥 <b>Firebase:</b> ${fbCfg.url ? '🟢 সংযুক্ত' : '⚪ বন্ধ'}\n`;
 
   await sendTelegramMessage(chatId, text, { reply_markup: getMainMenuKeyboard() });
@@ -4503,7 +4503,7 @@ async function handleCallbackQuery(cb: any) {
       + `• 🆔 <b>ক্লায়েন্ট আইডি:</b> <code>${client.id}</code>\n`
       + `• 💬 <b>Telegram Chat ID:</b> <code>${client.chatId}</code>\n`
       + `• 👤 <b>প্রোফাইল নাম:</b> ${escapeHtml(client.profile.name)}\n`
-      + `• 🛠️ <b>সাভিস সংখ্যা:</b> ${client.services.length}টি লাইভ\n`
+      + `• 🛠️ <b>সার্ভিস সংখ্যা:</b> ${client.services.length}টি লাইভ\n`
       + `• 🌐 <b>সোশ্যাল লিংক:</b> ${client.socialLinks.length}টি\n`
       + `• 📱 <b>WhatsApp:</b> <code>${escapeHtml(client.contact.whatsappNumber)}</code>\n`
       + `${getClientPackageLine(client)}\n`
@@ -4924,7 +4924,7 @@ async function handleCallbackQuery(cb: any) {
 
     await sendTelegramMessage(
       chatId,
-      `🛠️ <b>সাভিস:</b> <b>${escapeHtml(s.title)}</b>\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(s.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(s.linkUrl)}\n\nকী পরিবর্তন করতে চান?`,
+      `🛠️ <b>সার্ভিস:</b> <b>${escapeHtml(s.title)}</b>\n🏷️ <b>ক্যাটাগরি:</b> ${escapeHtml(s.subtitle)}\n🔗 <b>লিংক:</b> ${escapeHtml(s.linkUrl)}\n\nকী পরিবর্তন করতে চান?`,
       { reply_markup: getClientSingleServiceKeyboard(s.id, client.id) }
     );
     return;
@@ -4934,7 +4934,7 @@ async function handleCallbackQuery(cb: any) {
     const clientId = data.includes(':') ? data.split(':').slice(-1)[0] : '';
     const client = resolveClientForChat(chatId, clientId);
     userStates[chatId] = { step: 'client_srv_title', tempData: { clientId: client?.id } };
-    await sendTelegramMessage(chatId, `➕ <b>নতুন সাভিস যোগ (ধাপ ১/৪)</b>\n\n📌 সাভিসের নাম (Title) লিখে পাঠান:`);
+    await sendTelegramMessage(chatId, `➕ <b>নতুন সার্ভিস যোগ (ধাপ ১/৪)</b>\n\n📌 সার্ভিসের নাম (Title) লিখে পাঠান:`);
     return;
   }
 
@@ -4968,7 +4968,7 @@ async function handleCallbackQuery(cb: any) {
         c.services = c.services.filter(s => s.id !== serviceId);
       });
       const updated = getClientById(client.id) || client;
-      await sendTelegramMessage(chatId, `🗑️ <b>সাভিসটি সফলভাবে মুছে ফেলা হয়েছে!</b>`, {
+      await sendTelegramMessage(chatId, `🗑️ <b>সার্ভিসটি সফলভাবে মুছে ফেলা হয়েছে!</b>`, {
         reply_markup: getClientServicesMenuKeyboard(updated)
       });
     }
@@ -5214,7 +5214,7 @@ async function handleCallbackQuery(cb: any) {
     userStates[chatId] = { step: 'idle' };
     await sendTelegramMessage(
       chatId,
-      `🛠️ <b>সাভিস ম্যানেজমেন্ট:</b>\nএকটি অপশন নির্বাচন করুন:`,
+      `🛠️ <b>সার্ভিস ম্যানেজমেন্ট:</b>\nএকটি অপশন নির্বাচন করুন:`,
       { reply_markup: getServicesMenuKeyboard() }
     );
     return;
@@ -5548,7 +5548,7 @@ async function handleCallbackQuery(cb: any) {
 
   if (data === 'cmd_add') {
     userStates[chatId] = { step: 'add_title', tempData: {} };
-    await sendTelegramMessage(chatId, `➕ <b>নতুন সাভিস যোগ (ধাপ ১/৪)</b>\n\n📌 অনুগ্রহ করে সাভিসের নাম (Title) লিখুন:`);
+    await sendTelegramMessage(chatId, `➕ <b>নতুন সার্ভিস যোগ (ধাপ ১/৪)</b>\n\n📌 অনুগ্রহ করে সার্ভিসের নাম (Title) লিখুন:`);
     return;
   }
 
@@ -5571,7 +5571,7 @@ async function handleCallbackQuery(cb: any) {
 
     await sendTelegramMessage(
       chatId,
-      `✏️ <b>সাভিস:</b> <b>${escapeHtml(service.title)}</b>\n\nকোনটি এডিট করবেন?`,
+      `✏️ <b>সার্ভিস:</b> <b>${escapeHtml(service.title)}</b>\n\nকোনটি এডিট করবেন?`,
       {
         reply_markup: {
           inline_keyboard: [
@@ -5583,7 +5583,7 @@ async function handleCallbackQuery(cb: any) {
               { text: '🖼️ ছবি পরিবর্তন', callback_data: `srv_fld:imageUrl:${service.id}` },
               { text: '🏷️ সাবটাইটেল পরিবর্তন', callback_data: `srv_fld:subtitle:${service.id}` }
             ],
-            [{ text: '🔙 সাভিস মেন্যু', callback_data: 'menu_services' }]
+            [{ text: '🔙 সার্ভিস মেন্যু', callback_data: 'menu_services' }]
           ]
         }
       }
@@ -5609,10 +5609,10 @@ async function handleCallbackQuery(cb: any) {
 
     const filtered = services.filter(s => s.id !== serviceId);
     saveServices(filtered);
-    addLog('delete', 'Telegram Bot', `সাভিস ডিলিট: ${service.title}`);
+    addLog('delete', 'Telegram Bot', `সার্ভিস ডিলিট: ${service.title}`);
     await sendTelegramMessage(
       chatId,
-      `🗑️ <b>'${escapeHtml(service.title)}' সাভিসটি মুছে ফেলা হয়েছে!</b>`,
+      `🗑️ <b>'${escapeHtml(service.title)}' সার্ভিসটি মুছে ফেলা হয়েছে!</b>`,
       { reply_markup: getServicesMenuKeyboard() }
     );
     return;

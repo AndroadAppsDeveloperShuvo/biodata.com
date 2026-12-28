@@ -41,7 +41,7 @@ export const NavigationDrawer: React.FC<Props> = ({
     { id: 'all', label: 'হোম (All)', icon: Home, sectionId: 'sec-header' },
     { id: 'bio', label: 'বায়ো & প্রোফাইল', icon: User, sectionId: 'sec-header' },
     { id: 'social', label: 'সোশ্যাল মিডিয়া', icon: Share2, sectionId: 'sec-social' },
-    { id: 'services', label: 'সাভিস & টুলস', icon: Wrench, sectionId: 'sec-services' },
+    { id: 'services', label: 'সার্ভিস & টুলস', icon: Wrench, sectionId: 'sec-services' },
     { id: 'contact', label: 'সরাসরি যোগাযোগ', icon: MessageCircle, sectionId: 'sec-contact' },
     { id: 'share', label: 'শেয়ার & QR Code', icon: QrCode, sectionId: 'sec-share' },
   ];
