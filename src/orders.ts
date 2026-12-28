@@ -13,7 +13,14 @@ export interface PaymentOrder {
   buyerUsername?: string;
   packageId: string;
   packageName: string;
+  /** Amount the buyer actually pays (after coupon discount, if any). */
   amount: number;
+  /** Coupon code applied to this order, if any. */
+  couponCode?: string;
+  /** Package price before discount (only when a coupon was applied). */
+  originalAmount?: number;
+  /** Discount given by the coupon in BDT (only when applied). */
+  discountAmount?: number;
   trxId: string;
   senderNumber?: string;
   status: OrderStatus;
@@ -92,7 +99,14 @@ export function createOrder(input: {
   buyerUsername?: string;
   packageId: string;
   packageName: string;
+  /** Amount the buyer actually pays (after coupon discount, if any). */
   amount: number;
+  /** Coupon code applied to this order, if any. */
+  couponCode?: string;
+  /** Package price before discount (only when a coupon was applied). */
+  originalAmount?: number;
+  /** Discount given by the coupon in BDT (only when applied). */
+  discountAmount?: number;
   trxId: string;
   senderNumber?: string;
   duplicateTrxId?: boolean;
@@ -105,6 +119,9 @@ export function createOrder(input: {
     packageId: input.packageId,
     packageName: input.packageName,
     amount: input.amount,
+    couponCode: input.couponCode || undefined,
+    originalAmount: input.originalAmount,
+    discountAmount: input.discountAmount,
     trxId: input.trxId.trim().toUpperCase(),
     senderNumber: input.senderNumber || undefined,
     status: 'pending',
