@@ -27,6 +27,113 @@ export function getPackageById(packageId?: string | null): PackageDef | undefine
   return PACKAGES.find(p => p.id === packageId);
 }
 
+// ==========================================
+// ADMIN PRICE OVERRIDES (edited from the Telegram bot)
+// PACKAGES above holds the default prices. The admin can override the
+// price / strike price per package; overrides persist in
+// data/packagePrices.json + Firebase settings/packagePrices.
+// Only new purchases see the new prices; existing orders/clients keep
+// whatever they already paid.
+// ==========================================
+
+export interface PackagePriceOverride {
+  price: number;
+  /** Offer strike-through price; null = no offer shown. */
+  strikePrice: number | null;
+}
+
+/** Keyed by package id. Missing id = use the default price. */
+export type PackagePriceOverrides = Record<string, PackagePriceOverride>;
+
+export const MAX_PACKAGE_PRICE = 100000;
+
+export function isValidPackagePrice(price: number): boolean {
+  return Number.isInteger(price) && price >= 1 && price <= MAX_PACKAGE_PRICE;
+}
+
+/** Strike price must be null (no offer) or >= price (and within the cap). */
+export function isValidStrikePrice(price: number, strikePrice: number | null): boolean {
+  if (strikePrice === null) return true;
+  return Number.isInteger(strikePrice) && strikePrice >= price && strikePrice <= MAX_PACKAGE_PRICE;
+}
+
+/**
+ * Parse a price typed by the admin: English or Bengali digits,
+ * optional commas / ৳ sign. Returns null for anything else
+ * (decimals, negatives, text, out of range). "0" returns 0 so the
+ * strike-price step can treat it as "no offer".
+ */
+export function parsePriceInput(text: string): number | null {
+  const english = (text || '')
+    .replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+    .replace(/[,\s৳]/g, '')
+    .trim();
+  if (!/^\d+$/.test(english)) return null;
+  const n = parseInt(english, 10);
+  return n <= MAX_PACKAGE_PRICE ? n : null;
+}
+
+/** Package with its effective (override or default) prices applied. */
+export function resolvePackage(pkg: PackageDef, overrides?: PackagePriceOverrides | null): PackageDef {
+  const override = overrides?.[pkg.id];
+  if (!override || !isValidPackagePrice(override.price)) return pkg;
+  return {
+    ...pkg,
+    price: override.price,
+    strikePrice: isValidStrikePrice(override.price, override.strikePrice ?? null)
+      ? (override.strikePrice ?? null)
+      : null
+  };
+}
+
+export function resolvePackages(overrides?: PackagePriceOverrides | null): PackageDef[] {
+  return PACKAGES.map(pkg => resolvePackage(pkg, overrides));
+}
+
+export function resolvePackageById(
+  packageId?: string | null,
+  overrides?: PackagePriceOverrides | null
+): PackageDef | undefined {
+  const pkg = getPackageById(packageId);
+  return pkg ? resolvePackage(pkg, overrides) : undefined;
+}
+
+/**
+ * Clean untrusted override data (file / Firebase): keep only known
+ * package ids with a valid price; an invalid strike becomes null.
+ */
+export function sanitizePackagePriceOverrides(raw: unknown): PackagePriceOverrides {
+  const clean: PackagePriceOverrides = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
+  for (const pkg of PACKAGES) {
+    const entry = (raw as Record<string, unknown>)[pkg.id];
+    if (!entry || typeof entry !== 'object') continue;
+    const price = Number((entry as PackagePriceOverride).price);
+    if (!isValidPackagePrice(price)) continue;
+    const rawStrike = (entry as PackagePriceOverride).strikePrice;
+    const strikePrice = rawStrike === null || rawStrike === undefined ? null : Number(rawStrike);
+    clean[pkg.id] = {
+      price,
+      strikePrice: strikePrice !== null && isValidStrikePrice(price, strikePrice) ? strikePrice : null
+    };
+  }
+  return clean;
+}
+
+/** New overrides map with one package's prices set (input validated by caller). */
+export function applyPriceOverride(
+  overrides: PackagePriceOverrides,
+  packageId: string,
+  price: number,
+  strikePrice: number | null
+): PackagePriceOverrides {
+  return { ...overrides, [packageId]: { price, strikePrice } };
+}
+
+export function hasPriceOverrides(overrides?: PackagePriceOverrides | null): boolean {
+  return !!overrides && Object.keys(sanitizePackagePriceOverrides(overrides)).length > 0;
+}
+
 /** Package fields stored on a ClientRecord. All optional for legacy clients. */
 export interface ClientPackageFields {
   packageId?: string;
