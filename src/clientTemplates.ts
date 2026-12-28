@@ -1,3 +1,5 @@
+import { TOOL_CATEGORY_KEYWORDS } from './toolSearch';
+
 export interface ClientRecord {
   id: string;
   chatId: string;
@@ -558,6 +560,7 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
         <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-600 border border-blue-100">Live</span>
       </div>
       
+      <div id="bentoToolSearch" class="mb-4"></div>
       <div id="bentoServicesContainer" class="space-y-6 flex-1 float-el-high flex flex-col justify-center">
         <!-- Filled dynamically -->
       </div>
@@ -727,6 +730,7 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
       <h3 class="text-xs font-mono text-cyan-400 tracking-widest uppercase mb-4 flex items-center gap-2">
         <i class="fa-solid fa-microchip"></i> DEPLOYED_SERVICES // TOOLS
       </h3>
+      <div id="cyberToolSearch" class="mb-4"></div>
       <div id="cyberServicesGrid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"></div>
     </div>
 
@@ -773,6 +777,7 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
     <!-- Services Grid -->
     <div class="premium-card p-6 rounded-3xl">
       <h3 class="text-xs font-bold text-gray-400 uppercase tracking-widest mb-4">Services & Highlights</h3>
+      <div id="classicToolSearch" class="mb-4"></div>
       <div id="classicServicesContainer" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
     </div>
 
@@ -824,6 +829,180 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
     var CLIENT_ID = "${escapeHtml(client.id)}";
     var FIREBASE_URL = "${escapeHtml(clientEndpoint)}";
     var initialEmbeddedData = ${initialDataJson};
+
+    // 0. HTML escaping for dynamically rendered text
+    function escapeHtml(text) {
+      if (text === null || text === undefined) return '';
+      return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    // 0.5 Tool search + category filter (mirrors src/toolSearch.ts).
+    // Filter state lives outside the renderers, and the search input element
+    // is built once per layout, so the 5s Firebase poll re-render never
+    // resets the typed query, the chosen category, or input focus.
+    var TOOL_CATEGORY_KEYWORDS = ${JSON.stringify(TOOL_CATEGORY_KEYWORDS)};
+    var TOOL_SEARCH_MIN = 6;
+    var toolSearchState = { query: '', category: 'সব' };
+    var toolSearchSections = {}; // wrapId -> { services, renderCards }
+
+    function toolNormalize(text) { return String(text || '').toLowerCase().trim(); }
+    function toolKeywordMatches(haystack, keyword) {
+      var kw = toolNormalize(keyword);
+      if (!kw) return false;
+      if (kw.indexOf(' ') !== -1) return haystack.indexOf(kw) !== -1;
+      var words = haystack.split(/[^a-z0-9\\u0980-\\u09FF]+/).filter(Boolean);
+      for (var i = 0; i < words.length; i++) {
+        if (words[i] === kw || (kw.length >= 4 && words[i].indexOf(kw) === 0)) return true;
+      }
+      return false;
+    }
+    function toolInferFromText(text) {
+      var haystack = toolNormalize(text);
+      if (!haystack) return null;
+      for (var i = 0; i < TOOL_CATEGORY_KEYWORDS.length; i++) {
+        var entry = TOOL_CATEGORY_KEYWORDS[i];
+        for (var j = 0; j < entry.keywords.length; j++) {
+          if (toolKeywordMatches(haystack, entry.keywords[j])) return entry.category;
+        }
+      }
+      return null;
+    }
+    function inferToolCategory(s) {
+      var fromTitle = toolInferFromText(s && s.title);
+      if (fromTitle) return fromTitle;
+      var subtitle = toolNormalize(s && s.subtitle).split('ফটো ও মেমোরিজ').join(' ');
+      return toolInferFromText(subtitle) || 'অন্যান্য';
+    }
+    function toolMatches(s) {
+      if (toolSearchState.category !== 'সব' && inferToolCategory(s) !== toolSearchState.category) return false;
+      var q = toolNormalize(toolSearchState.query);
+      if (!q) return true;
+      var haystack = toolNormalize((s.title || '') + ' ' + (s.subtitle || '') + ' ' + inferToolCategory(s));
+      var tokens = q.split(/\\s+/).filter(Boolean);
+      for (var i = 0; i < tokens.length; i++) {
+        if (haystack.indexOf(tokens[i]) === -1) return false;
+      }
+      return true;
+    }
+    function toBengaliDigits(num) {
+      var digits = ['০','১','২','৩','৪','৫','৬','৭','৮','৯'];
+      return String(num).replace(/[0-9]/g, function(d) { return digits[Number(d)]; });
+    }
+    function toolPresentCategories(services) {
+      var present = {};
+      services.forEach(function(s) { present[inferToolCategory(s)] = true; });
+      var cats = ['সব'];
+      TOOL_CATEGORY_KEYWORDS.forEach(function(entry) {
+        if (present[entry.category]) cats.push(entry.category);
+      });
+      if (present['অন্যান্য']) cats.push('অন্যান্য');
+      return cats;
+    }
+    function applyToolFilter(wrapId) {
+      var section = toolSearchSections[wrapId];
+      var wrap = document.getElementById(wrapId);
+      if (!section || !wrap) return;
+      var services = section.services || [];
+      var showSearch = services.length >= TOOL_SEARCH_MIN;
+      wrap.style.display = showSearch ? '' : 'none';
+      var visible = showSearch ? services.filter(toolMatches) : services;
+      section.renderCards(visible);
+      if (!showSearch) return;
+      var countEl = wrap.querySelector('[data-tool-count]');
+      if (countEl) {
+        countEl.textContent = toBengaliDigits(services.length) + 'টি টুলের মধ্যে ' + toBengaliDigits(visible.length) + 'টি দেখানো হচ্ছে';
+      }
+      var emptyEl = wrap.querySelector('[data-tool-empty]');
+      if (emptyEl) emptyEl.style.display = visible.length === 0 ? '' : 'none';
+      var clearBtn = wrap.querySelector('[data-tool-clear]');
+      if (clearBtn) clearBtn.style.display = toolSearchState.query ? '' : 'none';
+      var chips = wrap.querySelectorAll('[data-tool-chip]');
+      chips.forEach(function(chip) {
+        var active = chip.getAttribute('data-tool-chip') === toolSearchState.category;
+        chip.className = chip.getAttribute('data-chip-base') + ' ' + (active ? chip.getAttribute('data-chip-on') : chip.getAttribute('data-chip-off'));
+      });
+    }
+    // Builds the search UI once inside wrapId; later calls only refresh the
+    // chips (categories may change with live data) and re-apply the filter.
+    function setupToolSearch(wrapId, services, renderCards, dark) {
+      var wrap = document.getElementById(wrapId);
+      if (!wrap) { renderCards(services || []); return; }
+      toolSearchSections[wrapId] = { services: services || [], renderCards: renderCards };
+      var cats = toolPresentCategories(services || []);
+      if (cats.indexOf(toolSearchState.category) === -1) toolSearchState.category = 'সব';
+
+      var chipBase = 'px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all active:scale-95 cursor-pointer';
+      var chipOn = 'bg-gradient-to-r from-cyan-400 to-blue-500 text-zinc-950 border-transparent';
+      var chipOff = dark
+        ? 'bg-zinc-900 text-zinc-300 border-cyan-400/30 hover:border-cyan-400 hover:text-cyan-300'
+        : 'bg-white text-gray-600 border-gray-200 hover:border-cyan-400 hover:text-cyan-600';
+
+      if (!wrap.querySelector('[data-tool-input]')) {
+        var inputCls = dark
+          ? 'w-full rounded-xl bg-zinc-900 border border-cyan-400/30 focus:border-cyan-400 outline-none text-sm text-white placeholder:text-zinc-500 pl-9 pr-9 py-2.5'
+          : 'w-full rounded-xl bg-white border border-gray-200 focus:border-cyan-400 outline-none text-sm text-gray-900 placeholder:text-gray-400 pl-9 pr-9 py-2.5 shadow-sm';
+        var countCls = dark ? 'text-[11px] text-zinc-400 mt-2' : 'text-[11px] text-gray-400 mt-2';
+        var emptyCls = dark ? 'text-center py-6' : 'text-center py-6';
+        var emptyTextCls = dark ? 'text-sm text-zinc-400 mb-3' : 'text-sm text-gray-400 mb-3';
+        wrap.innerHTML =
+          '<div class="relative">'
+          + '<i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs ' + (dark ? 'text-zinc-500' : 'text-gray-400') + ' pointer-events-none"></i>'
+          + '<input type="text" data-tool-input placeholder="টুল খুঁজুন… যেমন QR, PDF, ছবি" class="' + inputCls + '">'
+          + '<button type="button" data-tool-clear aria-label="সার্চ মুছুন" style="display:none" class="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-full ' + (dark ? 'bg-zinc-800 text-zinc-300' : 'bg-gray-100 text-gray-500') + ' text-xs cursor-pointer">✕</button>'
+          + '</div>'
+          + '<div data-tool-chips class="flex flex-wrap gap-1.5 mt-2.5"></div>'
+          + '<p data-tool-count class="' + countCls + '"></p>'
+          + '<div data-tool-empty style="display:none" class="' + emptyCls + '">'
+          + '<p class="' + emptyTextCls + '">কোনো টুল পাওয়া যায়নি 🥲</p>'
+          + '<button type="button" data-tool-reset class="px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 text-zinc-950 text-xs font-bold active:scale-95 transition-all cursor-pointer">সব টুল দেখান</button>'
+          + '</div>';
+        var input = wrap.querySelector('[data-tool-input]');
+        input.value = toolSearchState.query;
+        input.addEventListener('input', function() {
+          toolSearchState.query = input.value;
+          applyToolFilter(wrapId);
+        });
+        wrap.querySelector('[data-tool-clear]').addEventListener('click', function() {
+          toolSearchState.query = '';
+          input.value = '';
+          applyToolFilter(wrapId);
+          input.focus();
+        });
+        wrap.querySelector('[data-tool-reset]').addEventListener('click', function() {
+          toolSearchState.query = '';
+          toolSearchState.category = 'সব';
+          input.value = '';
+          applyToolFilter(wrapId);
+        });
+      }
+
+      // Refresh chips only (input element and its focus are untouched).
+      var chipsWrap = wrap.querySelector('[data-tool-chips]');
+      if (chipsWrap) {
+        chipsWrap.innerHTML = '';
+        cats.forEach(function(cat) {
+          var chip = document.createElement('button');
+          chip.type = 'button';
+          chip.textContent = cat;
+          chip.setAttribute('data-tool-chip', cat);
+          chip.setAttribute('data-chip-base', chipBase);
+          chip.setAttribute('data-chip-on', chipOn);
+          chip.setAttribute('data-chip-off', chipOff);
+          chip.className = chipBase + ' ' + chipOff;
+          chip.addEventListener('click', function() {
+            toolSearchState.category = cat;
+            applyToolFilter(wrapId);
+          });
+          chipsWrap.appendChild(chip);
+        });
+      }
+      applyToolFilter(wrapId);
+    }
 
     // 1. Magical Cursor Logic
     var cursor = document.getElementById('magicCursor');
@@ -927,10 +1106,9 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
         }
       }
 
-      // Services Box
+      // Services Box (with tool search + category filter)
       var srvContainer = document.getElementById('bentoServicesContainer');
       if (srvContainer) {
-        srvContainer.innerHTML = '';
         var services = Array.isArray(data.services) && data.services.length ? data.services : [
           { title: 'Web Development', subtitle: 'Modern, responsive, and blazing-fast web applications.' },
           { title: 'UI/UX Design', subtitle: 'Crafting intuitive and clean user interfaces.' },
@@ -943,16 +1121,20 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
           { bg: 'bg-orange-50', text: 'text-orange-500', hbg: 'group-hover:bg-orange-500', htext: 'group-hover:text-orange-600', border: 'border-orange-100', icon: 'fa-wheat-awn' }
         ];
 
-        services.forEach(function(s, idx) {
-          var c = srvColors[idx % srvColors.length];
-          var div = document.createElement('div');
-          div.className = 'flex items-start gap-4 group cursor-pointer';
-          div.innerHTML = '<div class="w-12 h-12 rounded-2xl ' + c.bg + ' ' + c.text + ' flex items-center justify-center text-xl flex-shrink-0 group-hover:scale-110 transition-transform ' + c.hbg + ' group-hover:text-white shadow-sm border ' + c.border + '">'
-            + '<i class="fa-solid ' + c.icon + '"></i></div>'
-            + '<div class="min-w-0"><h4 class="font-bold text-gray-900 text-sm ' + c.htext + ' transition-colors truncate">' + escapeHtml(s.title) + '</h4>'
-            + '<p class="text-xs text-gray-500 mt-0.5 line-clamp-2 leading-relaxed">' + escapeHtml(s.subtitle || '') + '</p></div>';
-          srvContainer.appendChild(div);
-        });
+        setupToolSearch('bentoToolSearch', services, function(visible) {
+          srvContainer.innerHTML = '';
+          visible.forEach(function(s, idx) {
+            var c = srvColors[idx % srvColors.length];
+            var card = document.createElement(s.linkUrl ? 'a' : 'div');
+            if (s.linkUrl) { card.href = s.linkUrl; card.target = '_blank'; card.rel = 'noopener noreferrer'; }
+            card.className = 'flex items-start gap-4 group cursor-pointer';
+            card.innerHTML = '<div class="w-12 h-12 rounded-2xl ' + c.bg + ' ' + c.text + ' flex items-center justify-center text-xl flex-shrink-0 group-hover:scale-110 transition-transform ' + c.hbg + ' group-hover:text-white shadow-sm border ' + c.border + '">'
+              + '<i class="fa-solid ' + c.icon + '"></i></div>'
+              + '<div class="min-w-0"><h4 class="font-bold text-gray-900 text-sm ' + c.htext + ' transition-colors truncate">' + escapeHtml(s.title) + '</h4>'
+              + '<p class="text-xs text-gray-500 mt-0.5 line-clamp-2 leading-relaxed">' + escapeHtml(s.subtitle || '') + '</p></div>';
+            srvContainer.appendChild(card);
+          });
+        }, false);
       }
 
       // Social Links Box
@@ -1053,15 +1235,18 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
 
       var srvGrid = document.getElementById('cyberServicesGrid');
       if (srvGrid && Array.isArray(data.services)) {
-        srvGrid.innerHTML = '';
-        data.services.forEach(function(s) {
-          var div = document.createElement('div');
-          div.className = 'p-3 rounded-xl bg-zinc-900/80 border border-cyan-400/30 flex items-center gap-3';
-          div.innerHTML = '<div class="w-8 h-8 rounded-lg bg-cyan-400/20 text-cyan-400 flex items-center justify-center text-sm font-bold shrink-0"><i class="fa-solid fa-code"></i></div>'
-            + '<div class="min-w-0"><h4 class="font-bold text-xs text-white truncate">' + escapeHtml(s.title) + '</h4>'
-            + '<p class="text-[10px] text-zinc-400 truncate">' + escapeHtml(s.subtitle || '') + '</p></div>';
-          srvGrid.appendChild(div);
-        });
+        setupToolSearch('cyberToolSearch', data.services, function(visible) {
+          srvGrid.innerHTML = '';
+          visible.forEach(function(s) {
+            var card = document.createElement(s.linkUrl ? 'a' : 'div');
+            if (s.linkUrl) { card.href = s.linkUrl; card.target = '_blank'; card.rel = 'noopener noreferrer'; }
+            card.className = 'p-3 rounded-xl bg-zinc-900/80 border border-cyan-400/30 flex items-center gap-3';
+            card.innerHTML = '<div class="w-8 h-8 rounded-lg bg-cyan-400/20 text-cyan-400 flex items-center justify-center text-sm font-bold shrink-0"><i class="fa-solid fa-code"></i></div>'
+              + '<div class="min-w-0"><h4 class="font-bold text-xs text-white truncate">' + escapeHtml(s.title) + '</h4>'
+              + '<p class="text-[10px] text-zinc-400 truncate">' + escapeHtml(s.subtitle || '') + '</p></div>';
+            srvGrid.appendChild(card);
+          });
+        }, true);
       }
 
       var socGrid = document.getElementById('cyberSocialGrid');
@@ -1110,6 +1295,23 @@ export function generateClientIndexHtml(client: ClientRecord, firebaseDbUrl: str
             + '<i class="fa-solid fa-arrow-right text-xs text-blue-500"></i>';
           socContainer.appendChild(a);
         });
+      }
+
+      // Services Grid (with tool search + category filter)
+      var classicSrv = document.getElementById('classicServicesContainer');
+      if (classicSrv && Array.isArray(data.services)) {
+        setupToolSearch('classicToolSearch', data.services, function(visible) {
+          classicSrv.innerHTML = '';
+          visible.forEach(function(s) {
+            var card = document.createElement(s.linkUrl ? 'a' : 'div');
+            if (s.linkUrl) { card.href = s.linkUrl; card.target = '_blank'; card.rel = 'noopener noreferrer'; }
+            card.className = 'p-3 rounded-2xl bg-white/90 border border-gray-100 hover:border-cyan-200 hover:shadow-md transition-all flex items-center gap-3 min-w-0';
+            card.innerHTML = '<div class="w-9 h-9 rounded-xl bg-cyan-50 text-cyan-500 flex items-center justify-center text-sm shrink-0"><i class="fa-solid fa-toolbox"></i></div>'
+              + '<div class="min-w-0"><h4 class="font-bold text-xs text-gray-900 truncate">' + escapeHtml(s.title) + '</h4>'
+              + '<p class="text-[10px] text-gray-500 truncate">' + escapeHtml(s.subtitle || '') + '</p></div>';
+            classicSrv.appendChild(card);
+          });
+        }, false);
       }
 
       var contactBtn = document.getElementById('classicContactBtn');
