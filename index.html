@@ -987,6 +987,16 @@
           </div>
           <span id="servicesCountBadge" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-cyan-400 font-bold">লাইভ</span>
         </div>
+        <!-- Tool Search & Category Filter (added above services grid) -->
+        <div id="toolSearchBox" class="mb-3 hidden">
+          <div class="relative">
+            <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 10.5a6.5 6.5 0 11-13 0 6.5 6.5 0 0113 0z"/></svg>
+            <input id="toolSearchInput" type="text" autocomplete="off" placeholder="টুল খুঁজুন... যেমন QR, PDF, ছবি" class="w-full bg-zinc-900 border border-zinc-800 focus:border-cyan-400/70 focus:outline-none rounded-xl py-2.5 pl-9 pr-9 text-xs sm:text-sm text-white placeholder-zinc-500 transition-colors">
+            <button id="toolSearchClear" type="button" aria-label="সার্চ মুছুন" class="hidden absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs leading-none">✕</button>
+          </div>
+          <div id="toolSearchChips" class="flex flex-wrap gap-1.5 mt-2"></div>
+          <p id="toolSearchCount" class="text-[11px] text-zinc-500 mt-2"></p>
+        </div>
         <div id="servicesGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
       </div>
       
@@ -1295,12 +1305,137 @@
       container.innerHTML = html;
     }
 
+
+    // --- Tool Search & Category Filter (state lives outside renderServices
+    // so live re-renders keep query/category/focus) ---
+    var toolSearchAllServices = [];
+    var toolSearchQuery = '';
+    var toolSearchCategory = 'সব';
+    var toolSearchChipsSig = '';
+    var toolSearchWired = false;
+    var TOOL_CATEGORY_KEYWORDS = [
+      { category: 'PDF ও ফাইল', keywords: ['pdf', 'zip', 'file', 'locker', 'converter file', 'ফাইল', 'পিডিএফ'] },
+      { category: 'যোগাযোগ', keywords: ['whatsapp', 'wp chat', 'chat opener', 'sms', 'mail', 'qr', 'যোগাযোগ', 'মেসেজ', 'হোয়াটসঅ্যাপ'] },
+      { category: 'ছবি', keywords: ['image', 'photo', 'bg', 'background', 'metadata', 'gallery', 'frame', 'uploader', 'ছবি', 'ফটো', 'গ্যালারি'] },
+      { category: 'ডেভেলপার', keywords: ['html', 'code', 'runner', 'developer', 'en2en', 'api', 'ডেভেলপার', 'কোড'] },
+      { category: 'টেক্সট', keywords: ['text', 'emoji', 'repeat', 'bio', 'টেক্সট', 'বায়ো', 'ইমোজি'] },
+      { category: 'মজার টুল', keywords: ['age', 'calculator', 'weather', 'game', 'fun', 'বয়স', 'আবহাওয়া', 'মজা', 'ক্যালকুলেটর'] }
+    ];
+    function toolKeywordMatches(haystack, keyword) {
+      var kw = String(keyword || '').toLowerCase().trim();
+      if (!kw) return false;
+      if (kw.indexOf(' ') !== -1) return haystack.indexOf(kw) !== -1;
+      var words = haystack.split(/[^a-z0-9\u0980-\u09FF]+/).filter(Boolean);
+      return words.some(function(w) { return w === kw || (kw.length >= 4 && w.indexOf(kw) === 0); });
+    }
+    function inferToolCategory(tool) {
+      function fromText(text) {
+        var hay = String(text || '').toLowerCase();
+        for (var i = 0; i < TOOL_CATEGORY_KEYWORDS.length; i++) {
+          var entry = TOOL_CATEGORY_KEYWORDS[i];
+          for (var j = 0; j < entry.keywords.length; j++) {
+            if (toolKeywordMatches(hay, entry.keywords[j])) return entry.category;
+          }
+        }
+        return null;
+      }
+      var fromTitle = fromText(tool && tool.title);
+      if (fromTitle) return fromTitle;
+      var subtitle = String((tool && tool.subtitle) || '').toLowerCase()
+        .split('ফটো ও মেমোরিজ').join(' ').split('photo & memories').join(' ');
+      return fromText(subtitle) || 'অন্যান্য';
+    }
+    function toolMatchesSearch(tool) {
+      if (toolSearchCategory !== 'সব' && inferToolCategory(tool) !== toolSearchCategory) return false;
+      var q = toolSearchQuery.toLowerCase().trim();
+      if (!q) return true;
+      var hay = ((tool.title || '') + ' ' + (tool.subtitle || '') + ' ' + inferToolCategory(tool)).toLowerCase();
+      return q.split(/\s+/).filter(Boolean).every(function(tok) { return hay.indexOf(tok) !== -1; });
+    }
+    function toolSearchCategories(list) {
+      var present = {};
+      list.forEach(function(s) { present[inferToolCategory(s)] = true; });
+      var cats = ['সব'];
+      TOOL_CATEGORY_KEYWORDS.forEach(function(e) { if (present[e.category]) cats.push(e.category); });
+      if (present['অন্যান্য']) cats.push('অন্যান্য');
+      return cats;
+    }
+    function paintToolSearchChips() {
+      var chips = document.querySelectorAll('#toolSearchChips button');
+      for (var i = 0; i < chips.length; i++) {
+        var active = chips[i].getAttribute('data-category') === toolSearchCategory;
+        chips[i].className = 'text-[11px] font-bold px-3 py-1.5 rounded-full border transition-all ' + (active
+          ? 'bg-gradient-to-r from-cyan-500 to-sky-500 text-zinc-950 border-cyan-400/60'
+          : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-cyan-400/50 hover:text-cyan-300');
+      }
+    }
+    function syncToolSearchUI(list) {
+      var box = document.getElementById('toolSearchBox');
+      if (!box) return;
+      if (list.length < 6) { box.classList.add('hidden'); return; }
+      box.classList.remove('hidden');
+      if (!toolSearchWired) {
+        toolSearchWired = true;
+        var input = document.getElementById('toolSearchInput');
+        var clearBtn = document.getElementById('toolSearchClear');
+        if (input) input.addEventListener('input', function() {
+          toolSearchQuery = input.value || '';
+          if (clearBtn) clearBtn.classList.toggle('hidden', !toolSearchQuery);
+          renderServices(toolSearchAllServices);
+        });
+        if (clearBtn) clearBtn.addEventListener('click', function() {
+          toolSearchQuery = '';
+          if (input) { input.value = ''; input.focus(); }
+          clearBtn.classList.add('hidden');
+          renderServices(toolSearchAllServices);
+        });
+      }
+      var cats = toolSearchCategories(list);
+      if (cats.indexOf(toolSearchCategory) === -1) toolSearchCategory = 'সব';
+      var sig = cats.join('|');
+      if (sig !== toolSearchChipsSig) {
+        toolSearchChipsSig = sig;
+        var wrap = document.getElementById('toolSearchChips');
+        if (wrap) {
+          wrap.innerHTML = '';
+          cats.forEach(function(cat) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = cat;
+            btn.setAttribute('data-category', cat);
+            btn.addEventListener('click', function() {
+              toolSearchCategory = cat;
+              paintToolSearchChips();
+              renderServices(toolSearchAllServices);
+            });
+            wrap.appendChild(btn);
+          });
+        }
+      }
+      paintToolSearchChips();
+    }
+    function resetToolSearch() {
+      toolSearchQuery = '';
+      toolSearchCategory = 'সব';
+      var input = document.getElementById('toolSearchInput');
+      if (input) input.value = '';
+      var clearBtn = document.getElementById('toolSearchClear');
+      if (clearBtn) clearBtn.classList.add('hidden');
+      renderServices(toolSearchAllServices);
+    }
+
     function renderServices(services) {
       var grid = document.getElementById('servicesGrid');
       if (!grid) return;
       var list = toArray(services);
+      toolSearchAllServices = list;
+      syncToolSearchUI(list);
+      var visible = list.map(function(service, index) { return { service: service, index: index }; })
+        .filter(function(item) { return toolMatchesSearch(item.service); });
       var html = '';
-      list.forEach(function(service, index) {
+      visible.forEach(function(item) {
+        var service = item.service;
+        var index = item.index;
         var numBn = toBengaliNumber(index + 1);
         html += '<div class="service-card group relative rounded-xl overflow-hidden aspect-square border border-zinc-800 hover:border-cyan-400/80 transition-all duration-300 ease-out hover:scale-[1.03] bg-zinc-900 shadow-md">'
           + '<a href="' + service.linkUrl + '" target="_blank" rel="noopener noreferrer" class="w-full h-full block cursor-pointer" title="' + service.title + '">'
@@ -1318,7 +1453,16 @@
           + '</a>'
           + '</div>';
       });
+      if (!visible.length) {
+        html = '<div class="col-span-2 sm:col-span-3 text-center py-8 px-4 rounded-xl border border-zinc-800 bg-zinc-900/60">'
+          + '<p class="text-sm font-bold text-white mb-1">কোনো টুল পাওয়া যায়নি 🥲</p>'
+          + '<p class="text-[11px] text-zinc-400 mb-3">অন্য শব্দ দিয়ে খুঁজে দেখুন</p>'
+          + '<button type="button" onclick="resetToolSearch()" class="text-[11px] font-extrabold px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-sky-500 text-zinc-950">সব টুল দেখান</button>'
+          + '</div>';
+      }
       grid.innerHTML = html;
+      var searchCount = document.getElementById('toolSearchCount');
+      if (searchCount) searchCount.textContent = toBengaliNumber(list.length) + 'টি টুলের মধ্যে ' + toBengaliNumber(visible.length) + 'টি দেখানো হচ্ছে';
       var countBadge = document.getElementById('servicesCountBadge');
       if (countBadge) countBadge.textContent = list.length + 'টি সাভিস';
     }
