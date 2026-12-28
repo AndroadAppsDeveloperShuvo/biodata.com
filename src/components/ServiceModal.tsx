@@ -64,7 +64,7 @@ export const ServiceModal: React.FC<Props> = ({
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/60">
           <div>
             <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-              <span>{serviceToEdit ? 'সাভিস এডিট করুন' : 'নতুন সাভিস যোগ করুন'}</span>
+              <span>{serviceToEdit ? 'সার্ভিস এডিট করুন' : 'নতুন সার্ভিস যোগ করুন'}</span>
             </h3>
             <p className="text-[11px] text-slate-400">
               এটি ওয়েবসাইটে এবং টেলিগ্রাম বটে সাথে সাথে আপডেট হবে
@@ -84,7 +84,7 @@ export const ServiceModal: React.FC<Props> = ({
           {/* Title */}
           <div className="space-y-1">
             <label className="font-semibold text-slate-300 block">
-              সাভিসের নাম (Title) <span className="text-rose-400">*</span>
+              সার্ভিসের নাম (Title) <span className="text-rose-400">*</span>
             </label>
             <input
               type="text"
@@ -122,7 +122,7 @@ export const ServiceModal: React.FC<Props> = ({
           {/* Image URL */}
           <div className="space-y-1">
             <label className="font-semibold text-slate-300 block">
-              সাভিসের ছবির লিংক (Image URL)
+              সার্ভিসের ছবির লিংক (Image URL)
             </label>
             <div className="flex items-center gap-2">
               <input

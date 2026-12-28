@@ -139,7 +139,7 @@ export const TelegramBotModal: React.FC<Props> = ({
                 </span>
               </h3>
               <p className="text-[11px] text-slate-400">
-                সাভিসসমূহ কন্ট্রোল করার সম্পূর্ণ ড্যাশবোর্ড
+                সার্ভিসসমূহ কন্ট্রোল করার সম্পূর্ণ ড্যাশবোর্ড
               </p>
             </div>
           </div>
@@ -246,7 +246,7 @@ export const TelegramBotModal: React.FC<Props> = ({
                   </div>
 
                   <div className="flex items-center justify-between py-1">
-                    <span className="text-slate-400">ওয়েবসাইটে মোট সাভিস:</span>
+                    <span className="text-slate-400">ওয়েবসাইটে মোট সার্ভিস:</span>
                     <span className="font-bold text-white bg-cyan-950/80 text-cyan-300 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">
                       {botStatus.totalServices} টি লাইভ
                     </span>
@@ -280,14 +280,14 @@ export const TelegramBotModal: React.FC<Props> = ({
               {/* Maintenance Tools */}
               <div className="p-3.5 rounded-2xl bg-slate-900/60 border border-slate-800 flex items-center justify-between">
                 <div>
-                  <h4 className="font-bold text-white">ডিফল্ট ১২টি সাভিস রিস্টোর</h4>
+                  <h4 className="font-bold text-white">ডিফল্ট ১২টি সার্ভিস রিস্টোর</h4>
                   <p className="text-[11px] text-slate-400">
                     মূল ১২টি সার্ভিস (QR Generator সহ) ফিরিয়ে আনতে
                   </p>
                 </div>
                 <button
                   onClick={() => {
-                    if (window.confirm('আপনি কি নিশ্চিত ডিফল্ট ১২টি সাভিস রিস্টোর করতে চান?')) {
+                    if (window.confirm('আপনি কি নিশ্চিত ডিফল্ট ১২টি সার্ভিস রিস্টোর করতে চান?')) {
                       onResetDefault();
                     }
                   }}
@@ -304,10 +304,10 @@ export const TelegramBotModal: React.FC<Props> = ({
             <div className="space-y-3">
               <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl space-y-2">
                 <h4 className="font-bold text-cyan-300 text-xs flex items-center gap-1.5">
-                  <span>📱 টেলিগ্রাম বটের মাধ্যমে সাভিস নিয়ন্ত্রণ করার নিয়ম:</span>
+                  <span>📱 টেলিগ্রাম বটের মাধ্যমে সার্ভিস নিয়ন্ত্রণ করার নিয়ম:</span>
                 </h4>
                 <p className="text-slate-300 leading-relaxed text-[11.5px]">
-                  আপনার টেলিগ্রাম অ্যাপ থেকে এই বটে সরাসরি নিচের কমান্ডগুলো দিয়ে যেকোনো সাভিস নিয়ন্ত্রণ করতে পারবেন:
+                  আপনার টেলিগ্রাম অ্যাপ থেকে এই বটে সরাসরি নিচের কমান্ডগুলো দিয়ে যেকোনো সার্ভিস নিয়ন্ত্রণ করতে পারবেন:
                 </p>
               </div>
 
@@ -339,7 +339,7 @@ export const TelegramBotModal: React.FC<Props> = ({
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-300 mt-1 font-sans">
-                    ওয়েবসাইটে বর্তমানে থাকা সমস্ত সাভিসের নম্বর ও লিংক দেখতে।
+                    ওয়েবসাইটে বর্তমানে থাকা সমস্ত সার্ভিসের নম্বর ও লিংক দেখতে।
                   </p>
                 </div>
 
@@ -354,7 +354,7 @@ export const TelegramBotModal: React.FC<Props> = ({
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-300 mt-1 font-sans">
-                    ধাপে ধাপে নাম, ক্যাটাগরি, ছবির লিংক ও ক্লিক লিংক দিয়ে নতুন সাভিস যোগ করার উইজার্ড।
+                    ধাপে ধাপে নাম, ক্যাটাগরি, ছবির লিংক ও ক্লিক লিংক দিয়ে নতুন সার্ভিস যোগ করার উইজার্ড।
                   </p>
                 </div>
 
@@ -369,7 +369,7 @@ export const TelegramBotModal: React.FC<Props> = ({
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-300 mt-1 font-sans">
-                    যেকোনো সাভিসের নাম, ছবি, বা টার্গেট লিংক পরিবর্তন করতে।
+                    যেকোনো সার্ভিসের নাম, ছবি, বা টার্গেট লিংক পরিবর্তন করতে।
                   </p>
                 </div>
 
@@ -384,14 +384,14 @@ export const TelegramBotModal: React.FC<Props> = ({
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-300 mt-1 font-sans">
-                    ওয়েবসাইট থেকে যেকোনো সাভিস কার্ড স্থায়ীভাবে মুছে ফেলতে।
+                    ওয়েবসাইট থেকে যেকোনো সার্ভিস কার্ড স্থায়ীভাবে মুছে ফেলতে।
                   </p>
                 </div>
 
                 {/* Quick Add Syntax */}
                 <div className="p-2.5 rounded-xl bg-cyan-950/30 border border-cyan-800/40">
                   <p className="text-cyan-300 font-bold text-[11px] font-sans">
-                    ⚡ এক লাইনে দ্রুত সাভিস যোগ করার স্পেশাল কমান্ড:
+                    ⚡ এক লাইনে দ্রুত সার্ভিস যোগ করার স্পেশাল কমান্ড:
                   </p>
                   <code className="block bg-slate-950 p-2 rounded text-[10.5px] text-emerald-300 mt-1">
                     /add নাম | ছবির_লিংক | ক্লিক_লিংক | ক্যাটাগরি
