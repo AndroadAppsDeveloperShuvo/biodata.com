@@ -12,7 +12,16 @@ import {
 import {
   PACKAGES,
   PackageDef,
+  PackagePriceOverrides,
   getPackageById,
+  resolvePackage,
+  resolvePackages,
+  sanitizePackagePriceOverrides,
+  applyPriceOverride,
+  hasPriceOverrides,
+  isValidPackagePrice,
+  isValidStrikePrice,
+  parsePriceInput,
   buildPackageFields,
   getPackageStatus,
   isClientExpired
@@ -99,6 +108,7 @@ const CLIENTS_FILE = path.join(DATA_DIR, 'clients.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const COUPONS_FILE = path.join(DATA_DIR, 'coupons.json');
 const REFERRALS_FILE = path.join(DATA_DIR, 'referrals.json');
+const PACKAGE_PRICES_FILE = path.join(DATA_DIR, 'packagePrices.json');
 const THEME_FILE = path.join(DATA_DIR, 'theme.json');
 
 export interface ProfileInfo {
@@ -499,6 +509,19 @@ async function pullFromFirebase() {
           fs.writeFileSync(COUPONS_FILE, JSON.stringify(validCoupons, null, 2), 'utf-8');
           console.log(`✅ Successfully restored ${validCoupons.length} coupons from Firebase!`);
         }
+      }
+    }
+
+    // Pull package price overrides from Firebase (settings/packagePrices).
+    // A null/empty value means defaults (also after an admin reset), so
+    // overwrite the local file whenever Firebase answered successfully.
+    const pricesRes = await fetch(`${baseUrl}/settings/packagePrices.json`);
+    if (pricesRes.ok) {
+      const fbPrices = await pricesRes.json();
+      const cleanPrices = sanitizePackagePriceOverrides(fbPrices);
+      fs.writeFileSync(PACKAGE_PRICES_FILE, JSON.stringify(cleanPrices, null, 2), 'utf-8');
+      if (Object.keys(cleanPrices).length > 0) {
+        console.log(`✅ Successfully restored ${Object.keys(cleanPrices).length} package price overrides from Firebase!`);
       }
     }
 
@@ -926,6 +949,61 @@ async function ensureBotUsername(): Promise<string> {
 }
 
 // ==========================================
+// PACKAGE PRICE OVERRIDES (admin edits prices from the bot;
+// defaults live in src/packages.ts, overrides in
+// data/packagePrices.json + Firebase settings/packagePrices)
+// ==========================================
+
+function getPackagePriceOverrides(): PackagePriceOverrides {
+  try {
+    return sanitizePackagePriceOverrides(JSON.parse(fs.readFileSync(PACKAGE_PRICES_FILE, 'utf-8')));
+  } catch {
+    return {};
+  }
+}
+
+function savePackagePriceOverrides(overrides: PackagePriceOverrides): boolean {
+  try {
+    fs.writeFileSync(PACKAGE_PRICES_FILE, JSON.stringify(overrides, null, 2), 'utf-8');
+    return true;
+  } catch (err) {
+    console.error('Error saving package prices:', err);
+    return false;
+  }
+}
+
+async function syncPackagePricesToFirebase(overrides: PackagePriceOverrides) {
+  const cfg = getFirebaseConfig();
+  if (!cfg.url || !cfg.url.startsWith('http')) return;
+  const baseUrl = cfg.url.replace(/\/+$/, '');
+  try {
+    await fetch(`${baseUrl}/settings/packagePrices.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(overrides)
+    });
+    console.log('✅ Package prices synced to Firebase');
+  } catch (err) {
+    console.error('Firebase sync error for package prices:', err);
+  }
+}
+
+function updatePackagePriceOverrides(overrides: PackagePriceOverrides) {
+  savePackagePriceOverrides(overrides);
+  syncPackagePricesToFirebase(overrides);
+}
+
+/** All packages with effective (admin-edited or default) prices. */
+function getEffectivePackages(): PackageDef[] {
+  return resolvePackages(getPackagePriceOverrides());
+}
+
+/** One package with effective prices (pass a default PackageDef). */
+function getEffectivePackage(pkg: PackageDef): PackageDef {
+  return resolvePackage(pkg, getPackagePriceOverrides());
+}
+
+// ==========================================
 // PACKAGE / EXPIRY HELPERS (definitions in src/packages.ts)
 // ==========================================
 
@@ -937,9 +1015,10 @@ function formatPackageDate(iso?: string | null): string {
 }
 
 function formatPackagePrice(pkg: PackageDef): string {
-  return pkg.strikePrice
-    ? `<s>${pkg.strikePrice}৳</s> <b>${pkg.price}৳</b>`
-    : `<b>${pkg.price}৳</b>`;
+  const eff = getEffectivePackage(pkg);
+  return eff.strikePrice
+    ? `<s>${eff.strikePrice}৳</s> <b>${eff.price}৳</b>`
+    : `<b>${eff.price}৳</b>`;
 }
 
 /** One-line package status for client panel / admin detail. */
@@ -982,7 +1061,7 @@ function getBuyContactKeyboard() {
 function getPackagesListText(): string {
   let text = `📦 <b>আমাদের প্যাকেজসমূহ</b>\n\n`
     + `সব প্যাকেজে <b>একই সব ফিচার</b> — নিজের নাম ও লোগো দিয়ে প্রফেশনাল বায়ো ডাটা ওয়েবসাইট, টেলিগ্রাম বট দিয়ে লাইভ কন্ট্রোল, PWA অ্যাপ ফাইলসহ সবকিছু। শুধু মেয়াদ আলাদা:\n\n`;
-  for (const pkg of PACKAGES) {
+  for (const pkg of getEffectivePackages()) {
     text += `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}${pkg.strikePrice ? ' 🎉 অফার!' : ''}\n`;
   }
   text += `\n🛒 <b>কিনতে চাইলে</b> নিচের “প্যাকেজ কিনুন” বাটনে চাপ দিন। বিকাশ/নগদে পেমেন্ট করে TrxID দিলেই অ্যাডমিন যাচাই করে আপনার অ্যাক্সেস চালু করে দেবেন।`;
@@ -1005,7 +1084,7 @@ async function sendPackagesList(chatId: string) {
 /** Step 1 of buying: pick one of the 5 packages. */
 async function sendBuyPackageMenu(chatId: string) {
   const text = `🛒 <b>প্যাকেজ কিনুন</b>\n\nকোন প্যাকেজটি নিতে চান নির্বাচন করুন:\n\n`
-    + PACKAGES.map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}`).join('\n')
+    + getEffectivePackages().map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}`).join('\n')
     + `\n\n💳 পেমেন্ট: <b>বিকাশ / নগদ (Personal)</b> — Send Money`;
   await sendTelegramMessage(chatId, text, {
     reply_markup: {
@@ -1025,8 +1104,27 @@ interface AppliedCoupon {
   payableAmount: number;
 }
 
+/**
+ * Recompute an applied coupon against the current effective price, so
+ * a price change mid-buy-flow never shows/charges a stale discount.
+ */
+function refreshAppliedCoupon(pkg: PackageDef, appliedCoupon?: AppliedCoupon): AppliedCoupon | undefined {
+  if (!appliedCoupon) return undefined;
+  const coupon = getCouponByCode(appliedCoupon.code);
+  if (!coupon) return appliedCoupon;
+  const discount = calculateDiscount(getEffectivePackage(pkg).price, coupon);
+  return {
+    code: coupon.code,
+    originalAmount: discount.originalAmount,
+    discountAmount: discount.discountAmount,
+    payableAmount: discount.payableAmount
+  };
+}
+
 /** Step 2 of buying: payment instructions, then wait for the TrxID reply. */
-async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerName: string, buyerUsername?: string, appliedCoupon?: AppliedCoupon) {
+async function sendPaymentInstructions(chatId: string, pkgInput: PackageDef, buyerName: string, buyerUsername?: string, appliedCouponInput?: AppliedCoupon) {
+  const pkg = getEffectivePackage(pkgInput);
+  const appliedCoupon = refreshAppliedCoupon(pkg, appliedCouponInput);
   userStates[chatId] = {
     step: 'order_await_trxid',
     tempData: { packageId: pkg.id, buyerName, buyerUsername, appliedCoupon }
@@ -1078,7 +1176,8 @@ async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerNam
 
 /** Payable amount for the current buy state (coupon vs referral, bigger wins). */
 function getStatePayable(chatId: string, pkg: PackageDef, appliedCoupon?: AppliedCoupon): number {
-  return chooseDiscount(pkg.price, appliedCoupon?.discountAmount ?? null, !!getEligibleReferral(chatId)).payableAmount;
+  const refreshed = refreshAppliedCoupon(pkg, appliedCoupon);
+  return chooseDiscount(getEffectivePackage(pkg).price, refreshed?.discountAmount ?? null, !!getEligibleReferral(chatId)).payableAmount;
 }
 
 /** Buyer tapped "✅ পেমেন্ট করেছি": focused next step, ask for the TrxID. */
@@ -1185,10 +1284,11 @@ async function handleCouponCodeSubmission(chatId: string, text: string) {
       });
     return;
   }
-  const discount = calculateDiscount(pkg.price, check.coupon);
+  const effPrice = getEffectivePackage(pkg).price;
+  const discount = calculateDiscount(effPrice, check.coupon);
   // Referral 10% vs coupon: never stack, bigger discount wins. If the
   // referral wins, keep the coupon unused for a later purchase.
-  const chosen = chooseDiscount(pkg.price, discount.discountAmount, !!getEligibleReferral(chatId));
+  const chosen = chooseDiscount(effPrice, discount.discountAmount, !!getEligibleReferral(chatId));
   if (chosen.source === 'referral') {
     await sendTelegramMessage(chatId,
       `🎁 <b>আপনার রেফারেল ছাড় (${REFERRAL_REFEREE_PERCENT}%) এই কুপনের ছাড়ের চেয়ে বড়!</b>\n\nদুটি ছাড় একসাথে হয় না, তাই রেফারেল ছাড়টাই প্রয়োগ হচ্ছে। কুপন <code>${escapeHtml(check.coupon.code)}</code> পরের কেনার জন্য রেখে দিন।\n💰 পরিশোধ করতে হবে মাত্র <b>${chosen.payableAmount}৳</b>`);
@@ -1208,7 +1308,7 @@ async function handleCouponCodeSubmission(chatId: string, text: string) {
 /** Inline buttons to pick one of the 5 packages; callbackPrefix ends with the package id. */
 function getPackageSelectionKeyboard(callbackPrefix: string) {
   return {
-    inline_keyboard: PACKAGES.map(pkg => [{
+    inline_keyboard: getEffectivePackages().map(pkg => [{
       text: `📦 ${pkg.name} — ${pkg.durationLabel} — ${pkg.price}৳${pkg.strikePrice ? ` (অফার, আগে ${pkg.strikePrice}৳)` : ''}`,
       callback_data: `${callbackPrefix}${pkg.id}`
     }])
@@ -1733,6 +1833,10 @@ interface TelegramUserState {
     | 'admin_coupon_value'
     | 'admin_coupon_maxuses'
     | 'admin_coupon_expiry'
+    // Admin price editor wizard
+    | 'admin_price_value'
+    | 'admin_price_strike'
+    | 'admin_price_confirm'
     // Client self-management flows
     | 'client_prof_name'
     | 'client_prof_handle'
@@ -1951,6 +2055,9 @@ function getMainMenuKeyboard() {
       [
         { text: `🧾 অর্ডারসমূহ${pendingOrders > 0 ? ` (⏳ ${pendingOrders}টি পেন্ডিং)` : ''}`, callback_data: 'admin_menu_orders' },
         { text: '🎟️ কুপনসমূহ', callback_data: 'admin_menu_coupons' }
+      ],
+      [
+        { text: '💰 দাম বদলান', callback_data: 'admin_menu_prices' }
       ],
       [
         { text: '⚡ Webhook ২৪/৭ কন্ট্রোল', callback_data: 'admin_webhook_menu' },
@@ -3408,11 +3515,12 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
   // referral is recorded on the order either way so the referrer is
   // rewarded on Approve.
   const referral = getEligibleReferral(chatId);
+  const effPrice = getEffectivePackage(pkg).price;
   let couponFields: {
     couponCode?: string; originalAmount?: number; discountAmount?: number;
     referredByCode?: string; referredByChatId?: string; referralDiscountAmount?: number;
   } = {};
-  let finalAmount = pkg.price;
+  let finalAmount = effPrice;
   let couponDiscountAmount: number | null = null;
   let validCouponCode: string | undefined;
   if (appliedCoupon) {
@@ -3423,10 +3531,10 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
       await sendPaymentInstructions(chatId, pkg, state?.tempData?.buyerName || senderName, state?.tempData?.buyerUsername);
       return;
     }
-    couponDiscountAmount = calculateDiscount(pkg.price, check.coupon).discountAmount;
+    couponDiscountAmount = calculateDiscount(effPrice, check.coupon).discountAmount;
     validCouponCode = check.coupon.code;
   }
-  const chosen = chooseDiscount(pkg.price, couponDiscountAmount, !!referral);
+  const chosen = chooseDiscount(effPrice, couponDiscountAmount, !!referral);
   finalAmount = chosen.payableAmount;
   if (chosen.discountAmount > 0) {
     couponFields.originalAmount = chosen.originalAmount;
@@ -3808,6 +3916,156 @@ async function handleCouponWizardMessage(chatId: string, trimmed: string): Promi
   return false;
 }
 
+// ==========================================
+// ADMIN PRICE EDITOR (change package prices from the bot)
+// ==========================================
+
+function priceDisplay(price: number, strikePrice: number | null): string {
+  return strikePrice ? `<s>${strikePrice}৳</s> <b>${price}৳</b>` : `<b>${price}৳</b>`;
+}
+
+async function sendAdminPricesList(chatId: string) {
+  const overrides = getPackagePriceOverrides();
+  let text = `💰 <b>প্যাকেজের দাম</b>\n\n`
+    + `যে প্যাকেজের দাম বদলাতে চান, নিচের বাটনে চাপ দিন। নতুন দাম শুধু নতুন কেনার ক্ষেত্রে প্রযোজ্য হবে, আগের অর্ডার/ক্লায়েন্টের কিছু বদলাবে না।\n\n`;
+  for (const pkg of getEffectivePackages()) {
+    const def = getPackageById(pkg.id);
+    const changed = !!overrides[pkg.id];
+    text += `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${priceDisplay(pkg.price, pkg.strikePrice)}`
+      + (changed && def ? ` <i>(আগের দাম: ${priceDisplay(def.price, def.strikePrice)})</i>` : '')
+      + `\n`;
+  }
+  const rows: any[] = getEffectivePackages().map(pkg => [{
+    text: `✏️ ${pkg.name} — ${pkg.durationLabel} — ${pkg.price}৳${pkg.strikePrice ? ` (আগে ${pkg.strikePrice}৳)` : ''}`,
+    callback_data: `admin_price_edit:${pkg.id}`
+  }]);
+  if (hasPriceOverrides(overrides)) {
+    rows.push([{ text: '↩️ আগের দামে ফেরত যান (সব প্যাকেজ)', callback_data: 'admin_price_reset' }]);
+  }
+  rows.push([{ text: '🔙 প্রধান মেন্যু', callback_data: 'cmd_menu' }]);
+  await sendTelegramMessage(chatId, text, { reply_markup: { inline_keyboard: rows } });
+  return text;
+}
+
+async function startPriceWizard(chatId: string, packageId: string) {
+  const pkg = getEffectivePackages().find(p => p.id === packageId);
+  if (!pkg) {
+    await sendTelegramMessage(chatId, `❌ প্যাকেজটি খুঁজে পাওয়া যায়নি!`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  userStates[chatId] = { step: 'admin_price_value', tempData: { packageId: pkg.id } };
+  const msg = `💰 <b>দাম বদলান: ${pkg.name} (${pkg.durationLabel})</b>\n\n`
+    + `বর্তমান দাম: ${priceDisplay(pkg.price, pkg.strikePrice)}\n\n`
+    + `নতুন দাম কত টাকা হবে, সংখ্যা লিখে পাঠান। যেমন: <code>399</code> বা <code>৩৯৯</code>\n\n`
+    + `🔙 বাতিল করতে /cancel লিখুন`;
+  await sendTelegramMessage(chatId, msg);
+  return msg;
+}
+
+async function askPriceStrike(chatId: string) {
+  const temp = userStates[chatId]?.tempData || {};
+  const pkg = getPackageById(temp.packageId);
+  if (!pkg || !temp.newPrice) {
+    userStates[chatId] = { step: 'idle' };
+    await sendTelegramMessage(chatId, `⚠️ দাম বদলানোর ধাপ পাওয়া যায়নি। আবার শুরু করুন।`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  userStates[chatId] = { step: 'admin_price_strike', tempData: temp };
+  const msg = `💰 <b>দাম বদলান: ${pkg.name} (${pkg.durationLabel})</b>\n\n`
+    + `নতুন দাম: <b>${temp.newPrice}৳</b>\n\n`
+    + `অফার দেখাতে চাইলে আগের (কাটা) দাম লিখে পাঠান — সেটা নতুন দামের সমান বা বেশি হতে হবে। যেমন: নতুন দাম ${temp.newPrice}৳ হলে কাটা দাম <code>${temp.newPrice + 200}</code> দিলে ক্রেতা দেখবে <s>${temp.newPrice + 200}৳</s> <b>${temp.newPrice}৳</b> 🎉\n\n`
+    + `অফার না চাইলে নিচের বাটনে চাপ দিন, অথবা <code>0</code> লিখুন।\n\n`
+    + `🔙 বাতিল করতে /cancel লিখুন`;
+  await sendTelegramMessage(chatId, msg, {
+    reply_markup: { inline_keyboard: [[{ text: '🚫 অফার নেই (কাটা দাম ছাড়া)', callback_data: 'admin_price_strike:none' }]] }
+  });
+  return msg;
+}
+
+async function askPriceConfirm(chatId: string) {
+  const temp = userStates[chatId]?.tempData || {};
+  const pkg = getEffectivePackages().find(p => p.id === temp.packageId);
+  if (!pkg || !temp.newPrice || temp.newStrike === undefined) {
+    userStates[chatId] = { step: 'idle' };
+    await sendTelegramMessage(chatId, `⚠️ দাম বদলানোর ধাপ পাওয়া যায়নি। আবার শুরু করুন।`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  userStates[chatId] = { step: 'admin_price_confirm', tempData: temp };
+  const msg = `💰 <b>দাম বদলানো নিশ্চিত করুন</b>\n\n`
+    + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel})\n`
+    + `আগের দাম: ${priceDisplay(pkg.price, pkg.strikePrice)}\n`
+    + `নতুন দাম: ${priceDisplay(temp.newPrice, temp.newStrike)}${temp.newStrike ? ' 🎉 অফার!' : ''}\n\n`
+    + `সেভ করলে এরপর থেকে নতুন ক্রেতারা এই দামেই কিনবে। আগের অর্ডার/ক্লায়েন্টের কিছু বদলাবে না।`;
+  await sendTelegramMessage(chatId, msg, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '✅ হ্যাঁ, সেভ করুন', callback_data: 'admin_price_save' }],
+        [{ text: '❌ বাতিল করুন', callback_data: 'admin_menu_prices' }]
+      ]
+    }
+  });
+  return msg;
+}
+
+async function savePriceWizard(chatId: string) {
+  const temp = userStates[chatId]?.tempData || {};
+  const pkg = getPackageById(temp.packageId);
+  userStates[chatId] = { step: 'idle' };
+  if (!pkg || !isValidPackagePrice(temp.newPrice) || !isValidStrikePrice(temp.newPrice, temp.newStrike ?? null)) {
+    await sendTelegramMessage(chatId, `⚠️ দাম বদলানোর তথ্য ঠিক পাওয়া যায়নি। আবার শুরু করুন।`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  const before = getEffectivePackage(pkg);
+  updatePackagePriceOverrides(applyPriceOverride(
+    getPackagePriceOverrides(), pkg.id, temp.newPrice, temp.newStrike ?? null
+  ));
+  addLog('edit', 'Master Admin', `প্যাকেজের দাম বদলানো হয়েছে: ${pkg.name} (${pkg.durationLabel}) ${before.price}৳ → ${temp.newPrice}৳${temp.newStrike ? ` (কাটা দাম ${temp.newStrike}৳)` : ''}`);
+  await sendTelegramMessage(chatId,
+    `🎉 <b>দাম বদলানো হয়ে গেছে!</b>\n\n📦 <b>${pkg.name}</b> (${pkg.durationLabel}): ${priceDisplay(before.price, before.strikePrice)} → ${priceDisplay(temp.newPrice, temp.newStrike ?? null)}\n\nএখন থেকে নতুন ক্রেতারা এই দামেই প্যাকেজ দেখবে ও কিনবে।`);
+  await sendAdminPricesList(chatId);
+}
+
+/** Admin typed a reply inside the price wizard. Returns true when handled. */
+async function handlePriceWizardMessage(chatId: string, trimmed: string): Promise<boolean> {
+  const state = userStates[chatId];
+  if (!state || !state.step.startsWith('admin_price_')) return false;
+  const temp = state.tempData || {};
+
+  if (state.step === 'admin_price_value') {
+    const price = parsePriceInput(trimmed);
+    if (price === null || !isValidPackagePrice(price)) {
+      await sendTelegramMessage(chatId, `❌ সঠিক দাম পাওয়া যায়নি। ১ থেকে ১,০০,০০০ টাকার মধ্যে একটি পূর্ণ সংখ্যা লিখুন, যেমন: <code>399</code> বা <code>৩৯৯</code>\nবাতিল করতে /cancel লিখুন।`);
+      return true;
+    }
+    userStates[chatId] = { step: 'admin_price_strike', tempData: { ...temp, newPrice: price } };
+    await askPriceStrike(chatId);
+    return true;
+  }
+
+  if (state.step === 'admin_price_strike') {
+    const strike = parsePriceInput(trimmed);
+    if (strike === null) {
+      await sendTelegramMessage(chatId, `❌ সঠিক সংখ্যা পাওয়া যায়নি। কাটা দাম লিখুন, অথবা অফার না চাইলে <code>0</code> লিখুন।\nবাতিল করতে /cancel লিখুন।`);
+      return true;
+    }
+    const newStrike = strike === 0 ? null : strike;
+    if (!isValidStrikePrice(temp.newPrice, newStrike)) {
+      await sendTelegramMessage(chatId, `❌ কাটা দাম নতুন দামের (${temp.newPrice}৳) সমান বা বেশি হতে হবে। আবার লিখুন, অথবা অফার না চাইলে <code>0</code> লিখুন।\nবাতিল করতে /cancel লিখুন।`);
+      return true;
+    }
+    userStates[chatId] = { step: 'admin_price_confirm', tempData: { ...temp, newStrike } };
+    await askPriceConfirm(chatId);
+    return true;
+  }
+
+  if (state.step === 'admin_price_confirm') {
+    await sendTelegramMessage(chatId, `💰 অনুগ্রহ করে উপরের বাটন থেকে সেভ করা বা বাতিল করা বেছে নিন।\nবাতিল করতে /cancel লিখুন।`);
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * "/start ref_<code>": record pending referral for a new buyer and
  * welcome them with the 10% first-purchase discount. Returns true when
@@ -3992,6 +4250,19 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     return;
   }
 
+  // Admin price wizard replies
+  if (state.step.startsWith('admin_price_')) {
+    await handlePriceWizardMessage(chatId, trimmed);
+    return;
+  }
+
+  // Admin Prices Command: /prices
+  if (trimmed === '/prices' || trimmed === '/price') {
+    userStates[chatId] = { step: 'idle' };
+    await sendAdminPricesList(chatId);
+    return;
+  }
+
   // Admin Add Client Command: /newclient or /addclient
   if (trimmed === '/newclient' || trimmed === '/addclient') {
     userStates[chatId] = { step: 'admin_wizard_chatid', tempData: {} };
@@ -4062,7 +4333,7 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     const msg = `📦 <b>নতুন ক্লায়েন্ট তৈরি (ধাপ ৩/৩): প্যাকেজ নির্বাচন করুন</b>\n\n`
       + `👤 ক্লায়েন্ট: <b>${escapeHtml(appName)}</b>\n\n`
       + `নিচের বাটন থেকে প্যাকেজ বেছে নিন। সব প্যাকেজে একই ফিচার, শুধু মেয়াদ আলাদা:\n\n`
-      + PACKAGES.map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}`).join('\n')
+      + getEffectivePackages().map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}`).join('\n')
       + `\n\n🔙 বাতিল করতে /cancel লিখুন`;
     await sendTelegramMessage(chatId, msg, { reply_markup: getPackageSelectionKeyboard('admin_wizard_package:') });
     return msg;
@@ -5284,6 +5555,69 @@ async function handleCallbackQuery(cb: any) {
     return;
   }
 
+  // ADMIN PRICE EDITOR CALLBACKS
+  if (data === 'admin_menu_prices') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    userStates[chatId] = { step: 'idle' };
+    await sendAdminPricesList(chatId);
+    return;
+  }
+
+  if (data.startsWith('admin_price_edit:')) {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    await startPriceWizard(chatId, data.replace('admin_price_edit:', ''));
+    return;
+  }
+
+  if (data === 'admin_price_strike:none') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    const state = userStates[chatId];
+    if (!state || state.step !== 'admin_price_strike') return;
+    userStates[chatId] = { step: 'admin_price_confirm', tempData: { ...state.tempData, newStrike: null } };
+    await askPriceConfirm(chatId);
+    return;
+  }
+
+  if (data === 'admin_price_save') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    const state = userStates[chatId];
+    if (!state || state.step !== 'admin_price_confirm') {
+      await sendTelegramMessage(chatId, `⚠️ দাম বদলানোর ধাপ পাওয়া যায়নি। আবার শুরু করুন।`, { reply_markup: getMainMenuKeyboard() });
+      return;
+    }
+    await savePriceWizard(chatId);
+    return;
+  }
+
+  if (data === 'admin_price_reset') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    userStates[chatId] = { step: 'idle' };
+    const defaultsText = PACKAGES
+      .map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${priceDisplay(pkg.price, pkg.strikePrice)}`)
+      .join('\n');
+    await sendTelegramMessage(chatId,
+      `↩️ <b>সব প্যাকেজ আগের দামে ফেরত যাবে?</b>\n\n${defaultsText}\n\nআপনার বদলানো সব দাম মুছে যাবে। নিশ্চিত তো?`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '✅ হ্যাঁ, আগের দামে ফেরত যান', callback_data: 'admin_price_reset_confirm' }],
+            [{ text: '❌ না, থাক', callback_data: 'admin_menu_prices' }]
+          ]
+        }
+      });
+    return;
+  }
+
+  if (data === 'admin_price_reset_confirm') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    userStates[chatId] = { step: 'idle' };
+    updatePackagePriceOverrides({});
+    addLog('edit', 'Master Admin', 'সব প্যাকেজের দাম আগের (ডিফল্ট) দামে ফেরত নেওয়া হয়েছে');
+    await sendTelegramMessage(chatId, `🎉 <b>সব প্যাকেজ আগের দামে ফেরত গেছে!</b>`);
+    await sendAdminPricesList(chatId);
+    return;
+  }
+
   const isAdminChat = String(chatId).trim() === TELEGRAM_ADMIN_CHAT_ID;
 
   // Expired client: block all client control callbacks (admin unaffected).
@@ -5317,7 +5651,8 @@ async function handleCallbackQuery(cb: any) {
     }
     const msg = `🔄 <b>প্যাকেজ রিনিউ / আপগ্রেড: ${escapeHtml(client.appName)}</b>\n\n`
       + `${getClientPackageLine(client)}\n\n`
-      + `নতুন প্যাকেজ নির্বাচন করুন। মেয়াদ বাকি থাকলে নতুন মেয়াদ বর্তমান মেয়াদের শেষ থেকে যোগ হবে:`;
+      + `নতুন প্যাকেজ নির্বাচন করুন। মেয়াদ বাকি থাকলে নতুন মেয়াদ বর্তমান মেয়াদের শেষ থেকে যোগ হবে:\n\n`
+      + getEffectivePackages().map(pkg => `🔹 <b>${pkg.name}</b> — ${pkg.durationLabel}: ${formatPackagePrice(pkg)}`).join('\n');
     await sendTelegramMessage(chatId, msg, { reply_markup: getPackageSelectionKeyboard(`admin_renew_package:${client.id}:`) });
     return;
   }
