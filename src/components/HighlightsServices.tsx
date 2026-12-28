@@ -1,6 +1,12 @@
-import React from 'react';
-import { ExternalLink } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ExternalLink, Search, X } from 'lucide-react';
 import { HighlightService } from '../types/bio';
+import {
+  ALL_TOOLS_CATEGORY,
+  TOOL_SEARCH_MIN_SERVICES,
+  filterTools,
+  toolCategories,
+} from '../toolSearch';
 
 interface Props {
   services: HighlightService[];
@@ -15,6 +21,17 @@ const toBengaliNumber = (num: number): string => {
 
 export const HighlightsServices: React.FC<Props> = ({ services, themeStyle }) => {
   const isIgnitronSpace = themeStyle === 'ignitron_cyber_space';
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState(ALL_TOOLS_CATEGORY);
+
+  const showSearch = !!services && services.length >= TOOL_SEARCH_MIN_SERVICES;
+  const categories = useMemo(() => toolCategories(services || []), [services]);
+  // If live data changes and the chosen category disappears, fall back to সব.
+  const activeCategory = categories.includes(category) ? category : ALL_TOOLS_CATEGORY;
+  const visibleServices = useMemo(
+    () => (showSearch ? filterTools(services || [], query, activeCategory) : services || []),
+    [services, query, activeCategory, showSearch]
+  );
 
   if (!services || services.length === 0) return null;
 
@@ -30,9 +47,68 @@ export const HighlightsServices: React.FC<Props> = ({ services, themeStyle }) =>
         <span className="text-[10px] text-cyan-400 font-mono">[CAD_GRID]</span>
       </div>
 
+      {/* Tool Search + Category Filter */}
+      {showSearch && (
+        <div className="space-y-2 px-0.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="টুল খুঁজুন… যেমন QR, PDF, ছবি"
+              className="w-full rounded-xl bg-slate-900 border border-slate-800 focus:border-cyan-400/80 outline-none text-sm text-white placeholder:text-slate-500 pl-9 pr-9 py-2.5"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="সার্চ মুছুন"
+                onClick={() => setQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-full bg-slate-800 text-slate-300 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all active:scale-95 ${
+                  activeCategory === cat
+                    ? 'bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950 border-transparent'
+                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-cyan-400/60 hover:text-cyan-300'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-400">
+            {toBengaliNumber(services.length)}টি টুলের মধ্যে {toBengaliNumber(visibleServices.length)}টি দেখানো হচ্ছে
+          </p>
+        </div>
+      )}
+
+      {/* Empty State */}
+      {showSearch && visibleServices.length === 0 && (
+        <div className="text-center py-8 space-y-3">
+          <p className="text-sm text-slate-400">কোনো টুল পাওয়া যায়নি 🥲</p>
+          <button
+            type="button"
+            onClick={() => { setQuery(''); setCategory(ALL_TOOLS_CATEGORY); }}
+            className="px-4 py-2 rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950 text-xs font-bold active:scale-95 transition-all"
+          >
+            সব টুল দেখান
+          </button>
+        </div>
+      )}
+
       {/* Services Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-        {services.map((service, index) => {
+        {visibleServices.map((service, index) => {
           return (
             <div
               key={service.id}
