@@ -25,6 +25,18 @@ import {
   createOrder
 } from './src/orders';
 import {
+  Coupon,
+  normalizeCouponCode,
+  isValidCouponCode,
+  isValidCouponValue,
+  createCoupon,
+  validateCoupon,
+  calculateDiscount,
+  redeemCoupon,
+  couponRemainingUses,
+  parsePositiveInt
+} from './src/coupons';
+import {
   ReminderStage,
   selectReminderStage,
   applyReminderMarkers
@@ -70,6 +82,7 @@ const FIREBASE_FILE = path.join(DATA_DIR, 'firebase.json');
 const LOGS_FILE = path.join(DATA_DIR, 'logs.json');
 const CLIENTS_FILE = path.join(DATA_DIR, 'clients.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
+const COUPONS_FILE = path.join(DATA_DIR, 'coupons.json');
 const THEME_FILE = path.join(DATA_DIR, 'theme.json');
 
 export interface ProfileInfo {
@@ -458,6 +471,20 @@ async function pullFromFirebase() {
         }
       }
     }
+
+    // Pull coupons data from Firebase
+    const couponsRes = await fetch(`${baseUrl}/coupons.json`);
+    if (couponsRes.ok) {
+      const fbCoupons = await couponsRes.json();
+      if (fbCoupons && typeof fbCoupons === 'object') {
+        const couponList: Coupon[] = Array.isArray(fbCoupons) ? fbCoupons : Object.values(fbCoupons);
+        const validCoupons = couponList.filter(c => c && c.code);
+        if (validCoupons.length > 0) {
+          fs.writeFileSync(COUPONS_FILE, JSON.stringify(validCoupons, null, 2), 'utf-8');
+          console.log(`✅ Successfully restored ${validCoupons.length} coupons from Firebase!`);
+        }
+      }
+    }
   } catch (err) {
     console.warn('⚠️ Could not pull from Firebase on startup:', err);
   }
@@ -680,6 +707,81 @@ function updateOrder(order: PaymentOrder) {
 }
 
 // ==========================================
+// COUPON STORAGE (discount codes, admin-managed)
+// ==========================================
+
+function getCoupons(): Coupon[] {
+  try {
+    const data = JSON.parse(fs.readFileSync(COUPONS_FILE, 'utf-8'));
+    const list: Coupon[] = Array.isArray(data) ? data : Object.values(data);
+    return list.filter(c => c && c.code).map(c => ({
+      ...c,
+      code: normalizeCouponCode(c.code),
+      usedCount: c.usedCount || 0,
+      maxUses: c.maxUses ?? null,
+      expiresAt: c.expiresAt ?? null,
+      active: c.active !== false
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function saveCoupons(coupons: Coupon[]): boolean {
+  try {
+    fs.writeFileSync(COUPONS_FILE, JSON.stringify(coupons, null, 2), 'utf-8');
+    return true;
+  } catch (err) {
+    console.error('Error saving coupons:', err);
+    return false;
+  }
+}
+
+async function syncCouponToFirebase(coupon: Coupon) {
+  const cfg = getFirebaseConfig();
+  if (!cfg.url || !cfg.url.startsWith('http')) return;
+  const baseUrl = cfg.url.replace(/\/+$/, '');
+  try {
+    await fetch(`${baseUrl}/coupons/${coupon.code}.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...coupon, updatedAt: new Date().toISOString() })
+    });
+    console.log(`✅ Coupon ${coupon.code} synced to Firebase`);
+  } catch (err) {
+    console.error(`Firebase sync error for coupon ${coupon.code}:`, err);
+  }
+}
+
+function getCouponByCode(code: string): Coupon | undefined {
+  const target = normalizeCouponCode(code);
+  return getCoupons().find(c => c.code === target);
+}
+
+function updateCoupon(coupon: Coupon) {
+  const coupons = getCoupons();
+  const idx = coupons.findIndex(c => c.code === coupon.code);
+  if (idx >= 0) coupons[idx] = coupon; else coupons.push(coupon);
+  saveCoupons(coupons);
+  syncCouponToFirebase(coupon);
+}
+
+function deleteCoupon(code: string) {
+  const target = normalizeCouponCode(code);
+  saveCoupons(getCoupons().filter(c => c.code !== target));
+  const cfg = getFirebaseConfig();
+  if (cfg.url && cfg.url.startsWith('http')) {
+    const baseUrl = cfg.url.replace(/\/+$/, '');
+    fetch(`${baseUrl}/coupons/${target}.json`, { method: 'DELETE' }).catch(() => {});
+  }
+}
+
+/** "৫০% ছাড়" / "১০০৳ ছাড়" label for a coupon. */
+function couponDiscountLabel(coupon: Coupon): string {
+  return coupon.type === 'percent' ? `${coupon.value}% ছাড়` : `${coupon.value}৳ ছাড়`;
+}
+
+// ==========================================
 // PACKAGE / EXPIRY HELPERS (definitions in src/packages.ts)
 // ==========================================
 
@@ -772,14 +874,27 @@ async function sendBuyPackageMenu(chatId: string) {
   return text;
 }
 
+interface AppliedCoupon {
+  code: string;
+  originalAmount: number;
+  discountAmount: number;
+  payableAmount: number;
+}
+
 /** Step 2 of buying: payment instructions, then wait for the TrxID reply. */
-async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerName: string, buyerUsername?: string) {
+async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerName: string, buyerUsername?: string, appliedCoupon?: AppliedCoupon) {
   userStates[chatId] = {
     step: 'order_await_trxid',
-    tempData: { packageId: pkg.id, buyerName, buyerUsername }
+    tempData: { packageId: pkg.id, buyerName, buyerUsername, appliedCoupon }
   };
+  const payable = appliedCoupon ? appliedCoupon.payableAmount : pkg.price;
+  const priceLines = appliedCoupon
+    ? `💰 মূল দাম: <s>${appliedCoupon.originalAmount}৳</s>\n`
+      + `🎟️ কুপন <code>${escapeHtml(appliedCoupon.code)}</code> — ছাড়: <b>-${appliedCoupon.discountAmount}৳</b>\n`
+      + `💰 <b>পরিশোধ করতে হবে: ${payable}৳</b>\n\n`
+    : `💰 পরিমাণ: <b>${pkg.price}৳</b>\n\n`;
   const text = `💳 <b>পেমেন্ট করুন — ${pkg.name} (${pkg.durationLabel})</b>\n\n`
-    + `💰 পরিমাণ: <b>${pkg.price}৳</b>\n\n`
+    + priceLines
     + `📱 <b>বিকাশ (Personal):</b> <code>${PAYMENT_NUMBER}</code> — <b>Send Money</b> করুন\n`
     + `📱 <b>নগদ (Personal):</b> <code>${PAYMENT_NUMBER}</code> — <b>Send Money</b> করুন\n\n`
     + `✅ টাকা পাঠানোর পর এই চ্যাটে আপনার <b>Transaction ID (TrxID)</b> লিখে পাঠান।\n`
@@ -787,14 +902,80 @@ async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerNam
     + `<code>9HX7K2LM4P 01XXXXXXXXX</code>\n\n`
     + `⏳ TrxID পেলেই অ্যাডমিন যাচাই করে আপনার প্যাকেজ চালু করে দেবেন।\n`
     + `🔙 বাতিল করতে নিচের বাটন চাপুন অথবা /cancel লিখুন।`;
+  const keyboard: any[] = appliedCoupon
+    ? [[{ text: '🎟️ কুপন সরিয়ে ফেলুন', callback_data: 'order_coupon_remove' }]]
+    : [[{ text: '🎟️ কুপন কোড আছে?', callback_data: 'order_coupon' }]];
+  keyboard.push([{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]);
   await sendTelegramMessage(chatId, text, {
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
-      ]
-    }
+    reply_markup: { inline_keyboard: keyboard }
   });
   return text;
+}
+
+/** Buyer tapped "কুপন কোড আছে?": ask for the code. */
+async function askForCouponCode(chatId: string) {
+  const state = userStates[chatId];
+  if (!state || state.step !== 'order_await_trxid' || !state.tempData?.packageId) {
+    await sendTelegramMessage(chatId, `⚠️ অর্ডারের ধাপটি পাওয়া যায়নি। আবার “প্যাকেজ কিনুন” বাটন থেকে শুরু করুন।`, {
+      reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+    });
+    return;
+  }
+  userStates[chatId] = { step: 'order_await_coupon', tempData: state.tempData };
+  await sendTelegramMessage(chatId,
+    `🎟️ <b>কুপন কোড লিখে পাঠান</b>\n\nআপনার কুপন কোডটি এই চ্যাটে লিখুন, যেমন: <code>EID50</code>\n\nকুপন না থাকলে নিচের বাটনে চাপ দিয়ে আগের মতোই পেমেন্ট করুন।`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '➡️ কুপন ছাড়াই পেমেন্ট করুন', callback_data: 'order_coupon_skip' }],
+          [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
+        ]
+      }
+    });
+}
+
+/** Buyer typed a coupon code: validate and show discounted instructions. */
+async function handleCouponCodeSubmission(chatId: string, text: string) {
+  const state = userStates[chatId];
+  const pkg = getPackageById(state?.tempData?.packageId);
+  if (!pkg) {
+    userStates[chatId] = { step: 'idle' };
+    await sendTelegramMessage(chatId, `⚠️ অর্ডারের ধাপটি পাওয়া যায়নি। আবার “প্যাকেজ কিনুন” বাটন থেকে শুরু করুন।`, {
+      reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+    });
+    return;
+  }
+  const code = normalizeCouponCode(text);
+  const check = validateCoupon(isValidCouponCode(code) ? getCouponByCode(code) : undefined);
+  if (!check.ok) {
+    const reasonText = check.reason === 'expired'
+      ? 'এই কুপনের মেয়াদ শেষ হয়ে গেছে।'
+      : check.reason === 'used_up'
+        ? 'এই কুপনের ব্যবহারের সীমা শেষ হয়ে গেছে।'
+        : check.reason === 'inactive'
+          ? 'এই কুপনটি এখন বন্ধ আছে।'
+          : 'এই কুপন কোডটি পাওয়া যায়নি। বানান ঠিক করে আবার লিখুন।';
+    await sendTelegramMessage(chatId,
+      `❌ <b>কুপনটি কাজ করছে না।</b>\n\n${reasonText}\n\nআবার সঠিক কোড লিখুন, অথবা কুপন ছাড়াই পেমেন্ট করুন।`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '➡️ কুপন ছাড়াই পেমেন্ট করুন', callback_data: 'order_coupon_skip' }],
+            [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
+          ]
+        }
+      });
+    return;
+  }
+  const discount = calculateDiscount(pkg.price, check.coupon);
+  await sendTelegramMessage(chatId,
+    `🎉 <b>কুপন প্রয়োগ হয়েছে!</b> <code>${escapeHtml(check.coupon.code)}</code> — ${couponDiscountLabel(check.coupon)}\n💰 ${discount.originalAmount}৳ থেকে ছাড় পেয়ে পরিশোধ করতে হবে মাত্র <b>${discount.payableAmount}৳</b>`);
+  await sendPaymentInstructions(chatId, pkg, state.tempData.buyerName, state.tempData.buyerUsername, {
+    code: check.coupon.code,
+    originalAmount: discount.originalAmount,
+    discountAmount: discount.discountAmount,
+    payableAmount: discount.payableAmount
+  });
 }
 
 /** Inline buttons to pick one of the 5 packages; callbackPrefix ends with the package id. */
@@ -1318,6 +1499,13 @@ interface TelegramUserState {
     | 'admin_broadcast_msg'
     // Payment order flow
     | 'order_await_trxid'
+    | 'order_await_coupon'
+    // Admin coupon wizard
+    | 'admin_coupon_code'
+    | 'admin_coupon_type'
+    | 'admin_coupon_value'
+    | 'admin_coupon_maxuses'
+    | 'admin_coupon_expiry'
     // Client self-management flows
     | 'client_prof_name'
     | 'client_prof_handle'
@@ -1534,7 +1722,8 @@ function getMainMenuKeyboard() {
         { text: '📢 ক্লায়েন্ট নোটিশ পাঠান', callback_data: 'admin_menu_broadcast' }
       ],
       [
-        { text: `🧾 অর্ডারসমূহ${pendingOrders > 0 ? ` (⏳ ${pendingOrders}টি পেন্ডিং)` : ''}`, callback_data: 'admin_menu_orders' }
+        { text: `🧾 অর্ডারসমূহ${pendingOrders > 0 ? ` (⏳ ${pendingOrders}টি পেন্ডিং)` : ''}`, callback_data: 'admin_menu_orders' },
+        { text: '🎟️ কুপনসমূহ', callback_data: 'admin_menu_coupons' }
       ],
       [
         { text: '⚡ Webhook ২৪/৭ কন্ট্রোল', callback_data: 'admin_webhook_menu' },
@@ -2931,16 +3120,40 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
     return msg;
   }
 
+  const appliedCoupon: AppliedCoupon | undefined = state?.tempData?.appliedCoupon;
+  const payableAmount = appliedCoupon ? appliedCoupon.payableAmount : pkg.price;
   const parsed = parsePaymentReply(text);
   if (!parsed) {
     const msg = `❌ <b>সঠিক TrxID পাওয়া যায়নি।</b>\n\n`
-      + `বিকাশ/নগদে <b>${pkg.price}৳</b> Send Money করার পর মেসেজে আসা <b>Transaction ID (TrxID)</b> ঠিকমতো লিখে আবার পাঠান, যেমন: <code>9HX7K2LM4P</code>\n`
+      + `বিকাশ/নগদে <b>${payableAmount}৳</b> Send Money করার পর মেসেজে আসা <b>Transaction ID (TrxID)</b> ঠিকমতো লিখে আবার পাঠান, যেমন: <code>9HX7K2LM4P</code>\n`
       + `চাইলে সাথে আপনার নম্বরটাও লিখতে পারেন।\n\n`
       + `🔙 বাতিল করতে /cancel লিখুন।`;
     await sendTelegramMessage(chatId, msg, {
       reply_markup: { inline_keyboard: [[{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]] }
     });
     return msg;
+  }
+
+  // Coupon may have expired / been used up / switched off since it was
+  // applied. If so, do not create a discounted order: send fresh
+  // full-price instructions instead.
+  let couponFields: { couponCode?: string; originalAmount?: number; discountAmount?: number } = {};
+  let finalAmount = pkg.price;
+  if (appliedCoupon) {
+    const check = validateCoupon(getCouponByCode(appliedCoupon.code));
+    if (!check.ok) {
+      await sendTelegramMessage(chatId,
+        `⚠️ <b>দুঃখিত, কুপন <code>${escapeHtml(appliedCoupon.code)}</code> আর কাজ করছে না</b> (মেয়াদ/সীমা শেষ বা বন্ধ)।\n\nনিচে মূল দামে পেমেন্টের নির্দেশনা দেওয়া হলো। টাকা ইতিমধ্যে পাঠিয়ে থাকলে অ্যাডমিনের সাথে যোগাযোগ করুন।`);
+      await sendPaymentInstructions(chatId, pkg, state?.tempData?.buyerName || senderName, state?.tempData?.buyerUsername);
+      return;
+    }
+    const discount = calculateDiscount(pkg.price, check.coupon);
+    finalAmount = discount.payableAmount;
+    couponFields = {
+      couponCode: check.coupon.code,
+      originalAmount: discount.originalAmount,
+      discountAmount: discount.discountAmount
+    };
   }
 
   const orders = getOrders();
@@ -2950,7 +3163,8 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
     buyerUsername: state?.tempData?.buyerUsername,
     packageId: pkg.id,
     packageName: pkg.name,
-    amount: pkg.price,
+    amount: finalAmount,
+    ...couponFields,
     trxId: parsed.trxId,
     senderNumber: parsed.senderNumber,
     duplicateTrxId: isDuplicateTrxId(orders, parsed.trxId)
@@ -2959,10 +3173,11 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
   saveOrders(orders);
   syncOrderToFirebase(order);
   userStates[chatId] = { step: 'idle' };
-  addLog('add', order.buyerName, `নতুন পেমেন্ট অর্ডার: ${pkg.name} ${pkg.price}৳ (TrxID: ${order.trxId})`);
+  addLog('add', order.buyerName, `নতুন পেমেন্ট অর্ডার: ${pkg.name} ${order.amount}৳${order.couponCode ? ` (কুপন ${order.couponCode}, ছাড় ${order.discountAmount}৳)` : ''} (TrxID: ${order.trxId})`);
 
   const confirmMsg = `✅ <b>আপনার অর্ডার পাওয়া গেছে!</b>\n\n`
-    + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel}) — <b>${pkg.price}৳</b>\n`
+    + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel}) — <b>${order.amount}৳</b>\n`
+    + (order.couponCode ? `🎟️ কুপন: <code>${escapeHtml(order.couponCode)}</code> (মূল দাম ${order.originalAmount}৳, ছাড় -${order.discountAmount}৳)\n` : '')
     + `🧾 TrxID: <code>${order.trxId}</code>\n\n`
     + `⏳ অ্যাডমিন পেমেন্ট যাচাই করে আপনার প্যাকেজ চালু করে দেবেন। চালু হলেই এই বটেই জানিয়ে দেওয়া হবে। ধন্যবাদ! 🙏`;
   await sendTelegramMessage(chatId, confirmMsg);
@@ -2972,6 +3187,7 @@ async function handleOrderTrxIdSubmission(chatId: string, text: string, senderNa
     + `💬 Chat ID: <code>${order.buyerChatId}</code>\n`
     + `📦 প্যাকেজ: <b>${pkg.name}</b> (${pkg.durationLabel})\n`
     + `💰 পরিমাণ: <b>${order.amount}৳</b>\n`
+    + (order.couponCode ? `🎟️ কুপন: <code>${escapeHtml(order.couponCode)}</code> (মূল দাম ${order.originalAmount}৳, ছাড় -${order.discountAmount}৳, পরিশোধ ${order.amount}৳)\n` : '')
     + `🧾 TrxID: <code>${order.trxId}</code>\n`
     + (order.senderNumber ? `📱 প্রেরকের নম্বর: <code>${order.senderNumber}</code>\n` : '')
     + (order.duplicateTrxId ? `\n⚠️ <b>সতর্কতা:</b> এই TrxID আগের একটি অর্ডারেও ব্যবহার হয়েছে! ভালো করে যাচাই করুন।\n` : '')
@@ -3011,6 +3227,18 @@ async function approveOrder(chatId: string, orderId: string) {
   }
   updateOrder(decided);
   addLog('edit', 'Master Admin', `অর্ডার Approve: ${order.buyerName} (${pkg.name} ${order.amount}৳, TrxID: ${order.trxId})`);
+
+  // Coupon use counts only now, on Approve. decideOrder above already
+  // guarantees this runs at most once per order (double-approve no-ops).
+  if (order.couponCode) {
+    const redeemed = redeemCoupon(getCouponByCode(order.couponCode));
+    if (redeemed) {
+      updateCoupon(redeemed);
+      addLog('edit', 'Master Admin', `কুপন ব্যবহার: ${redeemed.code} (${redeemed.usedCount}${redeemed.maxUses ? `/${redeemed.maxUses}` : ''} বার)`);
+    } else {
+      addLog('edit', 'Master Admin', `কুপন ${order.couponCode} Approve-এর সময় আর বৈধ ছিল না, ব্যবহার গণনা হয়নি`);
+    }
+  }
 
   const existing = getClientByChatId(order.buyerChatId);
   if (existing) {
@@ -3070,7 +3298,7 @@ async function sendAdminOrdersList(chatId: string) {
     o.status === 'pending' ? '⏳ পেন্ডিং' : o.status === 'approved' ? '✅ Approve' : '❌ Reject';
   let text = `🧾 <b>অর্ডারসমূহ (সর্বশেষ ${Math.min(orders.length, 15)}টি):</b>\n\n`;
   for (const o of orders.slice(0, 15)) {
-    text += `${statusLabel(o)} — <b>${escapeHtml(o.buyerName)}</b> • ${escapeHtml(o.packageName)} ${o.amount}৳ • TrxID: <code>${o.trxId}</code>${o.duplicateTrxId ? ' ⚠️ডুপ্লিকেট' : ''}\n`;
+    text += `${statusLabel(o)} — <b>${escapeHtml(o.buyerName)}</b> • ${escapeHtml(o.packageName)} ${o.amount}৳${o.couponCode ? ` 🎟️${escapeHtml(o.couponCode)} (-${o.discountAmount}৳)` : ''} • TrxID: <code>${o.trxId}</code>${o.duplicateTrxId ? ' ⚠️ডুপ্লিকেট' : ''}\n`;
   }
   const rows: any[] = orders.filter(o => o.status === 'pending').slice(0, 10).map(o => ([
     { text: `✅ ${o.buyerName} (${o.amount}৳)`, callback_data: `admin_order_approve:${o.id}` },
@@ -3078,6 +3306,181 @@ async function sendAdminOrdersList(chatId: string) {
   ]));
   rows.push([{ text: '🔙 প্রধান মেন্যু', callback_data: 'cmd_menu' }]);
   await sendTelegramMessage(chatId, text, { reply_markup: { inline_keyboard: rows } });
+}
+
+// ==========================================
+// ADMIN COUPON MANAGEMENT (create / list / toggle / delete)
+// ==========================================
+
+function couponStatusLabel(coupon: Coupon): string {
+  const check = validateCoupon(coupon);
+  if (check.ok) return '🟢 চালু';
+  if (check.reason === 'expired') return '⏰ মেয়াদ শেষ';
+  if (check.reason === 'used_up') return '🚫 সীমা শেষ';
+  return '⚪ বন্ধ';
+}
+
+async function sendAdminCouponsList(chatId: string) {
+  const coupons = getCoupons().slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  let text = `🎟️ <b>কুপনসমূহ</b>\n\n`;
+  if (coupons.length === 0) {
+    text += `এখনো কোনো কুপন তৈরি হয়নি।\nনিচের বাটনে চাপ দিয়ে প্রথম কুপন তৈরি করুন।`;
+  } else {
+    for (const c of coupons.slice(0, 20)) {
+      const remaining = couponRemainingUses(c);
+      text += `${couponStatusLabel(c)} <code>${escapeHtml(c.code)}</code> — ${couponDiscountLabel(c)}\n`
+        + `   ব্যবহার: ${c.usedCount}${c.maxUses ? `/${c.maxUses} বার (বাকি ${remaining} বার)` : ' বার (সীমাহীন)'}`
+        + ` • মেয়াদ: ${c.expiresAt ? formatPackageDate(c.expiresAt) + ' পর্যন্ত' : 'মেয়াদ নেই'}\n\n`;
+    }
+  }
+  const rows: any[] = [[{ text: '➕ নতুন কুপন তৈরি করুন', callback_data: 'admin_coupon_create' }]];
+  for (const c of coupons.slice(0, 20)) {
+    rows.push([
+      { text: `${c.active ? '⏸️ বন্ধ করুন' : '▶️ চালু করুন'}: ${c.code}`, callback_data: `admin_coupon_toggle:${c.code}` },
+      { text: `🗑️ মুছুন: ${c.code}`, callback_data: `admin_coupon_delete:${c.code}` }
+    ]);
+  }
+  rows.push([{ text: '🔙 প্রধান মেন্যু', callback_data: 'cmd_menu' }]);
+  await sendTelegramMessage(chatId, text, { reply_markup: { inline_keyboard: rows } });
+  return text;
+}
+
+async function startCouponWizard(chatId: string) {
+  userStates[chatId] = { step: 'admin_coupon_code', tempData: {} };
+  const msg = `🎟️ <b>নতুন কুপন তৈরি (ধাপ ১/৫): কোডের নাম</b>\n\n`
+    + `কুপন কোডটি লিখে পাঠান। ইংরেজি অক্ষর ও সংখ্যা ব্যবহার করুন (৩-২০ অক্ষর), যেমন: <code>EID50</code> বা <code>PK100</code>\n\n`
+    + `🔙 বাতিল করতে /cancel লিখুন`;
+  await sendTelegramMessage(chatId, msg);
+  return msg;
+}
+
+async function askCouponMaxUses(chatId: string) {
+  userStates[chatId] = { step: 'admin_coupon_maxuses', tempData: userStates[chatId]?.tempData || {} };
+  const msg = `🎟️ <b>নতুন কুপন তৈরি (ধাপ ৪/৫): কতবার ব্যবহার করা যাবে?</b>\n\n`
+    + `সংখ্যা লিখে পাঠান, যেমন: <code>10</code> (মানে মোট ১০ জন ব্যবহার করতে পারবে)\n`
+    + `অথবা নিচের বাটনে চাপ দিয়ে সীমাহীন করে দিন।\n\n`
+    + `🔙 বাতিল করতে /cancel লিখুন`;
+  await sendTelegramMessage(chatId, msg, {
+    reply_markup: { inline_keyboard: [[{ text: '♾️ সীমাহীন ব্যবহার', callback_data: 'admin_coupon_maxuses:unlimited' }]] }
+  });
+  return msg;
+}
+
+async function askCouponExpiry(chatId: string) {
+  userStates[chatId] = { step: 'admin_coupon_expiry', tempData: userStates[chatId]?.tempData || {} };
+  const msg = `🎟️ <b>নতুন কুপন তৈরি (ধাপ ৫/৫): মেয়াদ কতদিন?</b>\n\n`
+    + `দিনের সংখ্যা লিখে পাঠান, যেমন: <code>7</code> (মানে আজ থেকে ৭ দিন চলবে)\n`
+    + `অথবা নিচের বাটনে চাপ দিয়ে মেয়াদ ছাড়া করে দিন।\n\n`
+    + `🔙 বাতিল করতে /cancel লিখুন`;
+  await sendTelegramMessage(chatId, msg, {
+    reply_markup: { inline_keyboard: [[{ text: '♾️ মেয়াদ নেই', callback_data: 'admin_coupon_expiry:none' }]] }
+  });
+  return msg;
+}
+
+async function finishCouponWizard(chatId: string) {
+  const temp = userStates[chatId]?.tempData || {};
+  userStates[chatId] = { step: 'idle' };
+  if (!temp.code || !temp.type || !temp.value) {
+    await sendTelegramMessage(chatId, `⚠️ কুপন তৈরির ধাপ পাওয়া যায়নি। আবার শুরু করুন।`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  if (getCouponByCode(temp.code)) {
+    await sendTelegramMessage(chatId, `⚠️ <code>${escapeHtml(temp.code)}</code> কোডের কুপন ইতিমধ্যে আছে! অন্য নাম দিয়ে আবার তৈরি করুন।`, { reply_markup: getMainMenuKeyboard() });
+    return;
+  }
+  const coupon = createCoupon({
+    code: temp.code,
+    type: temp.type,
+    value: temp.value,
+    maxUses: temp.maxUses ?? null,
+    expiryDays: temp.expiryDays ?? null
+  });
+  updateCoupon(coupon);
+  addLog('add', 'Master Admin', `নতুন কুপন তৈরি: ${coupon.code} (${couponDiscountLabel(coupon)})`);
+  const msg = `🎉 <b>কুপন তৈরি হয়ে গেছে!</b>\n\n`
+    + `🎟️ কোড: <code>${escapeHtml(coupon.code)}</code>\n`
+    + `💸 ছাড়: <b>${couponDiscountLabel(coupon)}</b>\n`
+    + `🔢 ব্যবহারের সীমা: ${coupon.maxUses ? `${coupon.maxUses} বার` : 'সীমাহীন'}\n`
+    + `⏰ মেয়াদ: ${coupon.expiresAt ? formatPackageDate(coupon.expiresAt) + ' পর্যন্ত' : 'মেয়াদ নেই'}\n\n`
+    + `ক্রেতারা প্যাকেজ কেনার সময় “🎟️ কুপন কোড আছে?” বাটনে চাপ দিয়ে এই কোড ব্যবহার করতে পারবে।`;
+  await sendTelegramMessage(chatId, msg);
+  await sendAdminCouponsList(chatId);
+  return msg;
+}
+
+/** Admin typed a reply inside the coupon wizard. Returns true when handled. */
+async function handleCouponWizardMessage(chatId: string, trimmed: string): Promise<boolean> {
+  const state = userStates[chatId];
+  if (!state || !state.step.startsWith('admin_coupon_')) return false;
+  const temp = state.tempData || {};
+
+  if (state.step === 'admin_coupon_code') {
+    const code = normalizeCouponCode(trimmed);
+    if (!isValidCouponCode(code)) {
+      await sendTelegramMessage(chatId, `❌ কোডটি ঠিক নয়। ইংরেজি অক্ষর ও সংখ্যা দিয়ে ৩-২০ অক্ষরের কোড লিখুন, যেমন: <code>EID50</code>\nবাতিল করতে /cancel লিখুন।`);
+      return true;
+    }
+    if (getCouponByCode(code)) {
+      await sendTelegramMessage(chatId, `⚠️ <code>${escapeHtml(code)}</code> কোডের কুপন ইতিমধ্যে আছে! অন্য নাম লিখুন, অথবা /cancel লিখুন।`);
+      return true;
+    }
+    userStates[chatId] = { step: 'admin_coupon_type', tempData: { ...temp, code } };
+    await sendTelegramMessage(chatId,
+      `🎟️ <b>নতুন কুপন তৈরি (ধাপ ২/৫): ছাড়ের ধরন</b>\n\nকোড: <code>${escapeHtml(code)}</code>\n\nকী ধরনের ছাড় দিতে চান বেছে নিন:`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '📊 শতাংশ (%) ছাড়', callback_data: 'admin_coupon_type:percent' }],
+            [{ text: '💵 নির্দিষ্ট টাকা (৳) ছাড়', callback_data: 'admin_coupon_type:flat' }]
+          ]
+        }
+      });
+    return true;
+  }
+
+  if (state.step === 'admin_coupon_type') {
+    await sendTelegramMessage(chatId, `🎟️ অনুগ্রহ করে উপরের বাটন থেকে ছাড়ের ধরন বেছে নিন।\nবাতিল করতে /cancel লিখুন।`);
+    return true;
+  }
+
+  if (state.step === 'admin_coupon_value') {
+    const value = parsePositiveInt(trimmed);
+    if (!value || !isValidCouponValue(temp.type, value)) {
+      const hint = temp.type === 'percent'
+        ? 'শতাংশের সংখ্যা লিখুন (১ থেকে ১০০), যেমন: <code>20</code> মানে ২০% ছাড়।'
+        : 'টাকার পরিমাণ লিখুন, যেমন: <code>100</code> মানে ১০০৳ ছাড়।';
+      await sendTelegramMessage(chatId, `❌ সঠিক সংখ্যা পাওয়া যায়নি। ${hint}\nবাতিল করতে /cancel লিখুন।`);
+      return true;
+    }
+    userStates[chatId] = { step: 'admin_coupon_maxuses', tempData: { ...temp, value } };
+    await askCouponMaxUses(chatId);
+    return true;
+  }
+
+  if (state.step === 'admin_coupon_maxuses') {
+    const maxUses = parsePositiveInt(trimmed);
+    if (!maxUses) {
+      await sendTelegramMessage(chatId, `❌ সঠিক সংখ্যা লিখুন, যেমন: <code>10</code> — অথবা উপরের “সীমাহীন ব্যবহার” বাটনে চাপ দিন।\nবাতিল করতে /cancel লিখুন।`);
+      return true;
+    }
+    userStates[chatId] = { step: 'admin_coupon_expiry', tempData: { ...temp, maxUses } };
+    await askCouponExpiry(chatId);
+    return true;
+  }
+
+  if (state.step === 'admin_coupon_expiry') {
+    const expiryDays = parsePositiveInt(trimmed);
+    if (!expiryDays) {
+      await sendTelegramMessage(chatId, `❌ দিনের সংখ্যা লিখুন, যেমন: <code>7</code> — অথবা উপরের “মেয়াদ নেই” বাটনে চাপ দিন।\nবাতিল করতে /cancel লিখুন।`);
+      return true;
+    }
+    userStates[chatId] = { step: 'admin_coupon_expiry', tempData: { ...temp, expiryDays } };
+    await finishCouponWizard(chatId);
+    return true;
+  }
+
+  return false;
 }
 
 // Handle User Message Text
@@ -3091,6 +3494,18 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
 
     // Payment order flow first: works for non-users, clients and expired
     // clients alike (never blocked by the expiry block below).
+    if (state.step === 'order_await_coupon') {
+      if (trimmed === '/cancel') {
+        userStates[chatId] = { step: 'idle' };
+        const msg = `🔙 <b>অর্ডার বাতিল করা হয়েছে।</b>\nআবার কিনতে চাইলে নিচের বাটনে চাপ দিন।`;
+        await sendTelegramMessage(chatId, msg, {
+          reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+        });
+        return msg;
+      }
+      await handleCouponCodeSubmission(chatId, trimmed);
+      return;
+    }
     if (state.step === 'order_await_trxid') {
       if (trimmed === '/cancel') {
         userStates[chatId] = { step: 'idle' };
@@ -3150,6 +3565,19 @@ async function handleUserMessage(chatId: string, text: string, senderName: strin
     const cancelMsg = `🔙 <b>অপারেশন বাতিল করা হয়েছে!</b>\nমাস্টার অ্যাডমিন মেন্যুতে ফিরে যাওয়া হলো।`;
     await sendTelegramMessage(chatId, cancelMsg, { reply_markup: getMainMenuKeyboard() });
     return cancelMsg;
+  }
+
+  // Admin coupon wizard replies
+  if (state.step.startsWith('admin_coupon_')) {
+    await handleCouponWizardMessage(chatId, trimmed);
+    return;
+  }
+
+  // Admin Coupons Command: /coupons
+  if (trimmed === '/coupons' || trimmed === '/coupon') {
+    userStates[chatId] = { step: 'idle' };
+    await sendAdminCouponsList(chatId);
+    return;
   }
 
   // Admin Add Client Command: /newclient or /addclient
@@ -4332,6 +4760,98 @@ async function handleCallbackQuery(cb: any) {
   if (data.startsWith('admin_order_reject:')) {
     if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
     await rejectOrder(chatId, data.replace('admin_order_reject:', ''));
+    return;
+  }
+
+  // COUPON CALLBACKS (buyer side, open to non-users/clients/expired)
+  if (data === 'order_coupon') {
+    await askForCouponCode(chatId);
+    return;
+  }
+
+  if (data === 'order_coupon_skip' || data === 'order_coupon_remove') {
+    const state = userStates[chatId];
+    const pkg = getPackageById(state?.tempData?.packageId);
+    if (!pkg) {
+      userStates[chatId] = { step: 'idle' };
+      await sendTelegramMessage(chatId, `⚠️ অর্ডারের ধাপটি পাওয়া যায়নি। আবার “প্যাকেজ কিনুন” বাটন থেকে শুরু করুন।`, {
+        reply_markup: { inline_keyboard: [[{ text: '🛒 প্যাকেজ কিনুন', callback_data: 'buy_package' }]] }
+      });
+      return;
+    }
+    await sendPaymentInstructions(chatId, pkg, state.tempData.buyerName, state.tempData.buyerUsername);
+    return;
+  }
+
+  // ADMIN COUPON CALLBACKS
+  if (data === 'admin_menu_coupons') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    userStates[chatId] = { step: 'idle' };
+    await sendAdminCouponsList(chatId);
+    return;
+  }
+
+  if (data === 'admin_coupon_create') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    await startCouponWizard(chatId);
+    return;
+  }
+
+  if (data.startsWith('admin_coupon_type:')) {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    const type = data.replace('admin_coupon_type:', '');
+    const state = userStates[chatId];
+    if ((type !== 'percent' && type !== 'flat') || !state || state.step !== 'admin_coupon_type') {
+      await sendTelegramMessage(chatId, `⚠️ কুপন তৈরির ধাপ পাওয়া যায়নি। আবার শুরু করুন।`, { reply_markup: getMainMenuKeyboard() });
+      return;
+    }
+    userStates[chatId] = { step: 'admin_coupon_value', tempData: { ...state.tempData, type } };
+    const msg = type === 'percent'
+      ? `🎟️ <b>নতুন কুপন তৈরি (ধাপ ৩/৫): কত শতাংশ ছাড়?</b>\n\nশতাংশের সংখ্যা লিখে পাঠান (১-১০০), যেমন: <code>20</code> মানে ২০% ছাড়।\n\n🔙 বাতিল করতে /cancel লিখুন`
+      : `🎟️ <b>নতুন কুপন তৈরি (ধাপ ৩/৫): কত টাকা ছাড়?</b>\n\nটাকার পরিমাণ লিখে পাঠান, যেমন: <code>100</code> মানে ১০০৳ ছাড়।\n\n🔙 বাতিল করতে /cancel লিখুন`;
+    await sendTelegramMessage(chatId, msg);
+    return;
+  }
+
+  if (data === 'admin_coupon_maxuses:unlimited') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    const state = userStates[chatId];
+    if (!state || state.step !== 'admin_coupon_maxuses') return;
+    userStates[chatId] = { step: 'admin_coupon_expiry', tempData: { ...state.tempData, maxUses: null } };
+    await askCouponExpiry(chatId);
+    return;
+  }
+
+  if (data === 'admin_coupon_expiry:none') {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    const state = userStates[chatId];
+    if (!state || state.step !== 'admin_coupon_expiry') return;
+    userStates[chatId] = { step: 'admin_coupon_expiry', tempData: { ...state.tempData, expiryDays: null } };
+    await finishCouponWizard(chatId);
+    return;
+  }
+
+  if (data.startsWith('admin_coupon_toggle:')) {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    const coupon = getCouponByCode(data.replace('admin_coupon_toggle:', ''));
+    if (!coupon) {
+      await sendTelegramMessage(chatId, `❌ কুপনটি পাওয়া যায়নি!`, { reply_markup: getMainMenuKeyboard() });
+      return;
+    }
+    const updated = { ...coupon, active: !coupon.active };
+    updateCoupon(updated);
+    await sendTelegramMessage(chatId, `${updated.active ? '▶️' : '⏸️'} কুপন <code>${escapeHtml(updated.code)}</code> এখন <b>${updated.active ? 'চালু' : 'বন্ধ'}</b> করা হয়েছে।`);
+    await sendAdminCouponsList(chatId);
+    return;
+  }
+
+  if (data.startsWith('admin_coupon_delete:')) {
+    if (String(chatId).trim() !== TELEGRAM_ADMIN_CHAT_ID) return;
+    const code = normalizeCouponCode(data.replace('admin_coupon_delete:', ''));
+    deleteCoupon(code);
+    addLog('delete', 'Master Admin', `কুপন মুছে ফেলা হয়েছে: ${code}`);
+    await sendTelegramMessage(chatId, `🗑️ কুপন <code>${escapeHtml(code)}</code> মুছে ফেলা হয়েছে।`);
+    await sendAdminCouponsList(chatId);
     return;
   }
 
