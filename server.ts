@@ -902,10 +902,20 @@ async function sendPaymentInstructions(chatId: string, pkg: PackageDef, buyerNam
     + `<code>9HX7K2LM4P 01XXXXXXXXX</code>\n\n`
     + `⏳ TrxID পেলেই অ্যাডমিন যাচাই করে আপনার প্যাকেজ চালু করে দেবেন।\n`
     + `🔙 বাতিল করতে নিচের বাটন চাপুন অথবা /cancel লিখুন।`;
-  const keyboard: any[] = appliedCoupon
-    ? [[{ text: '🎟️ কুপন সরিয়ে ফেলুন', callback_data: 'order_coupon_remove' }]]
-    : [[{ text: '🎟️ কুপন কোড আছে?', callback_data: 'order_coupon' }]];
-  keyboard.push([{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]);
+  const keyboard: any[] = [
+    [
+      { text: '📋 বিকাশ নম্বর কপি করুন', copy_text: { text: PAYMENT_NUMBER } },
+      { text: '📋 নগদ নম্বর কপি করুন', copy_text: { text: PAYMENT_NUMBER } }
+    ],
+    appliedCoupon
+      ? [{ text: '🎟️ কুপন সরিয়ে ফেলুন', callback_data: 'order_coupon_remove' }]
+      : [{ text: '🎟️ কুপন কোড আছে?', callback_data: 'order_coupon' }],
+    [
+      { text: '🔄 প্যাকেজ বদলান', callback_data: 'order_change_package' },
+      { text: '💬 অ্যাডমিনের সাথে কথা বলুন', url: 'https://t.me/djhakar007ff' }
+    ],
+    [{ text: '❌ বাতিল করুন', callback_data: 'order_cancel' }]
+  ];
   await sendTelegramMessage(chatId, text, {
     reply_markup: { inline_keyboard: keyboard }
   });
@@ -4733,6 +4743,13 @@ async function handleCallbackQuery(cb: any) {
     }
     const fromName = [cb.from?.first_name, cb.from?.last_name].filter(Boolean).join(' ') || 'User';
     await sendPaymentInstructions(chatId, pkg, fromName, cb.from?.username || undefined);
+    return;
+  }
+
+  if (data === 'order_change_package') {
+    // Clear pending package/coupon, then back to package selection.
+    userStates[chatId] = { step: 'idle' };
+    await sendBuyPackageMenu(chatId);
     return;
   }
 
