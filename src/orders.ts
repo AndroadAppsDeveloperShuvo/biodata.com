@@ -21,6 +21,12 @@ export interface PaymentOrder {
   originalAmount?: number;
   /** Discount given by the coupon in BDT (only when applied). */
   discountAmount?: number;
+  /** Referral code the buyer arrived with, if any (see src/referrals.ts). */
+  referredByCode?: string;
+  /** Referrer's chat id; reward coupon goes here on Approve. */
+  referredByChatId?: string;
+  /** Referral discount actually given in BDT (0/absent if a bigger coupon won). */
+  referralDiscountAmount?: number;
   trxId: string;
   senderNumber?: string;
   status: OrderStatus;
@@ -107,6 +113,12 @@ export function createOrder(input: {
   originalAmount?: number;
   /** Discount given by the coupon in BDT (only when applied). */
   discountAmount?: number;
+  /** Referral code the buyer arrived with, if any (see src/referrals.ts). */
+  referredByCode?: string;
+  /** Referrer's chat id; reward coupon goes here on Approve. */
+  referredByChatId?: string;
+  /** Referral discount actually given in BDT (0/absent if a bigger coupon won). */
+  referralDiscountAmount?: number;
   trxId: string;
   senderNumber?: string;
   duplicateTrxId?: boolean;
@@ -122,6 +134,9 @@ export function createOrder(input: {
     couponCode: input.couponCode || undefined,
     originalAmount: input.originalAmount,
     discountAmount: input.discountAmount,
+    referredByCode: input.referredByCode || undefined,
+    referredByChatId: input.referredByChatId || undefined,
+    referralDiscountAmount: input.referralDiscountAmount,
     trxId: input.trxId.trim().toUpperCase(),
     senderNumber: input.senderNumber || undefined,
     status: 'pending',
